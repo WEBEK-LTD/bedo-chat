@@ -626,6 +626,11 @@ export interface ReportsTable {
   details: string | null;
   message_text: string | null;
   created_at: CreatedAt;
+  /**
+   * D-65: the reported comment on a channel post (message_text holds its text when reported). Only from update
+   * 20261212120000: the API names it only once CommentReportsSchemaService has seen the column.
+   */
+  comment_id: string | null;
 }
 
 export interface UserSyncStateTable {
@@ -764,6 +769,11 @@ export interface ChannelCommentsTable {
   edited_at: Date | null;
   deleted_at: Date | null;
   deleted_by: string | null;
+  /**
+   * D-65: removed for everyone by this admin (a reported comment); deleted_by is then null. Only from update
+   * 20261212120000: the API names it only once CommentReportsSchemaService has seen the column.
+   */
+  removed_by_admin: string | null;
 }
 
 export interface ChannelCommentRevisionsTable {
