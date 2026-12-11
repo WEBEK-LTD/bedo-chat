@@ -7,15 +7,15 @@ import {
   adminListStickers,
   adminRemoveSticker,
   adminSetGifKey,
-  adminStickerImage,
   adminUpdateStickerPack,
   type AdminStickerPacksResponse,
   type GifSettingsResponse,
 } from '@bedo/api-client';
 import { MEDIA_RULES } from '@bedo/contracts';
 import { Icon } from '@bedo/ui';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, formatDateTime } from '../_lib/api';
+import { loadedStickerImage, loadStickerImage } from '../_lib/sticker-images';
 import { StarterStickers } from './starter-stickers';
 import { Button, FormError, Notice, TextField } from './ui';
 
@@ -24,19 +24,54 @@ type Pack = AdminStickerPacksResponse['packs'][number];
 /** A pack shows this many stickers until it is opened, so a page of big packs loads quickly. */
 const PREVIEW_COUNT = 12;
 
-/** A sticker image as a data URL: the dashboard's security policy shows pictures only from itself or data URLs. */
+/**
+ * A sticker image as a data URL: the dashboard's security policy shows pictures only from itself or data URLs. It
+ * loads when it comes near the screen, a few at a time (D-66).
+ */
 function StickerImage({ id, emoji }: { id: string; emoji: string }) {
-  const [src, setSrc] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | null>(() => loadedStickerImage(id));
+  const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
+    if (src) return;
+    const element = ref.current;
+    if (!element) return;
     let cancelled = false;
-    adminStickerImage(id)
-      .then((image) => !cancelled && setSrc(`data:${image.mimeType};base64,${image.data}`))
-      .catch(() => undefined);
+    let asked = false;
+    const ask = () => {
+      if (asked) return;
+      asked = true;
+      void loadStickerImage(id, () => !cancelled).then((image) => {
+        if (!cancelled && image) setSrc(image);
+      });
+    };
+    if (typeof IntersectionObserver === 'undefined') {
+      ask();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          ask();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(element);
     return () => {
       cancelled = true;
+      observer.disconnect();
     };
-  }, [id]);
-  return src ? <img src={src} alt={`Sticker ${emoji}`} className="size-20 object-contain" /> : <span className="grid size-20 place-items-center text-3xl">{emoji}</span>;
+  }, [id, src]);
+  return src ? (
+    <img src={src} alt={`Sticker ${emoji}`} className="size-20 object-contain" />
+  ) : (
+    <span ref={ref} className="grid size-20 place-items-center text-3xl">
+      {emoji}
+    </span>
+  );
 }
 
 function readBase64(file: File): Promise<string> {
