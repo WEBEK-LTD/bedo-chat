@@ -375,6 +375,8 @@ export async function setupIntegrationEnv(
  * BEDO_TEST_WITHOUT_CHANNEL_COMMENTS=1 to run every integration suite against such a database.
  */
 export async function dropChannelCommentTables(ownerUrl: string): Promise<void> {
+  // D-65's update (20261212120000) points app.reports at the comments: without the comment tables it is not there either.
+  await query(ownerUrl, 'alter table app.reports drop column if exists comment_id');
   await query(ownerUrl, 'drop table app.channel_comments, app.channel_comment_settings, audit.channel_comment_revisions');
 }
 

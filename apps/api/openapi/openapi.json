@@ -4720,6 +4720,10 @@
             "type": "string",
             "format": "uuid"
           },
+          "commentId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "reason": {
             "type": "string",
             "enum": [
@@ -10340,6 +10344,77 @@
                     "sentAt"
                   ]
                 },
+                "comment": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "reportedText": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "currentText": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "removedByAdmin": {
+                      "type": "boolean"
+                    },
+                    "writtenAt": {
+                      "type": "string"
+                    },
+                    "post": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "deleted": {
+                          "type": "boolean"
+                        },
+                        "sentAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "text",
+                        "kind",
+                        "deleted",
+                        "sentAt"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "reportedText",
+                    "currentText",
+                    "deleted",
+                    "removedByAdmin",
+                    "writtenAt",
+                    "post"
+                  ]
+                },
                 "decision": {
                   "type": [
                     "object",
@@ -10388,6 +10463,7 @@
                 "reportedUser",
                 "chat",
                 "message",
+                "comment",
                 "decision",
                 "otherReports"
               ]
@@ -10607,6 +10683,77 @@
               "sentAt"
             ]
           },
+          "comment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "reportedText": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "currentText": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deleted": {
+                "type": "boolean"
+              },
+              "removedByAdmin": {
+                "type": "boolean"
+              },
+              "writtenAt": {
+                "type": "string"
+              },
+              "post": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "deleted": {
+                    "type": "boolean"
+                  },
+                  "sentAt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "text",
+                  "kind",
+                  "deleted",
+                  "sentAt"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "reportedText",
+              "currentText",
+              "deleted",
+              "removedByAdmin",
+              "writtenAt",
+              "post"
+            ]
+          },
           "decision": {
             "type": [
               "object",
@@ -10655,6 +10802,7 @@
           "reportedUser",
           "chat",
           "message",
+          "comment",
           "decision",
           "otherReports"
         ]
@@ -15287,7 +15435,7 @@
         "tags": [
           "Safety"
         ],
-        "summary": "Report a user or a message (P-27)",
+        "summary": "Report a user, a message, or a comment on a channel post (P-27, D-65)",
         "security": [
           {
             "bearerAuth": []
@@ -20989,7 +21137,7 @@
         "tags": [
           "Admin"
         ],
-        "summary": "Reports, open or decided, with the reported message only (O-18)",
+        "summary": "Reports, open or decided, with the reported message or comment only (O-18, D-65)",
         "security": [
           {
             "adminSession": []
@@ -21059,7 +21207,7 @@
         "tags": [
           "Admin"
         ],
-        "summary": "Dismiss, remove the message, suspend or ban (Super Admin) the reported user",
+        "summary": "Dismiss, remove the message or comment, suspend or ban (Super Admin) the reported user",
         "security": [
           {
             "adminSession": [],

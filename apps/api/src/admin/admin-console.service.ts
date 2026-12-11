@@ -21,6 +21,7 @@ import { API_ENV } from '../config/tokens.js';
 import type { RequestInfo } from '../common/request-info.js';
 import { DatabaseService } from '../database/database.service.js';
 import { PushService } from '../delivery/push.service.js';
+import { CommentReportsSchemaService, isMissingCommentReportsSchema } from '../groups/comment-reports-schema.service.js';
 import { UserPermissionsService } from '../groups/user-permissions.service.js';
 import { BroadcastsService } from '../messaging/broadcasts.service.js';
 import { likePattern } from '../messaging/messages.service.js';
@@ -63,6 +64,7 @@ export class AdminConsoleService {
     @Inject(UpdateLogService) private readonly updateLog: UpdateLogService,
     @Inject(BroadcastsService) private readonly broadcasts: BroadcastsService,
     @Inject(AdminOperationsService) private readonly operations: AdminOperationsService,
+    @Inject(CommentReportsSchemaService) private readonly commentReports: CommentReportsSchemaService,
     @Inject(API_ENV) private readonly env: ApiEnv,
   ) {}
 
@@ -364,6 +366,7 @@ export class AdminConsoleService {
       ])
       .where('r.id', 'in', [...ids])
       .execute();
+    const comments = await this.reportedComments(ids);
     const userIds = [...new Set(rows.flatMap((row) => [row.reporter_id, row.reported_user_id]))];
     const users = new Map(
       (await db.selectFrom('app.users').select(['id', 'phone', 'name', 'username', 'status']).where('id', 'in', userIds).execute()).map((user) => [user.id, userRef(user)]),
@@ -392,6 +395,7 @@ export class AdminConsoleService {
                   sentAt: iso(row.message_created_at)!,
                 }
               : null,
+          comment: comments.get(row.id) ?? null,
           decision: row.decision ? { decision: row.decision, note: row.note, admin: row.admin_name ?? 'Admin', decidedAt: iso(row.decided_at)! } : null,
           otherReports: row.other_reports,
         },
@@ -401,13 +405,71 @@ export class AdminConsoleService {
   }
 
   /**
-   * Decide a report: dismiss it, remove the reported message for everyone (O-18: only a reported message), or suspend
-   * or ban the reported user (banning: Super Admins). Recorded with the admin, never changed afterwards.
+   * D-65: the reported comments of these reports, by report id, as reported and as they are now, with the post each is
+   * under. Read only once the database update 20261212120000 exists (CommentReportsSchemaService): before it no report
+   * can be about a comment, and app.reports.comment_id must not be named.
+   */
+  private async reportedComments(reportIds: readonly string[]): Promise<Map<string, NonNullable<AdminReport['comment']>>> {
+    const result = new Map<string, NonNullable<AdminReport['comment']>>();
+    if (reportIds.length === 0 || !(await this.commentReports.available())) return result;
+    let rows;
+    try {
+      rows = await this.db
+        .selectFrom('app.reports as r')
+        .innerJoin('app.channel_comments as cc', 'cc.id', 'r.comment_id')
+        .innerJoin('app.messages as m', 'm.id', 'cc.post_message_id')
+        .select([
+          'r.id',
+          'r.message_text',
+          'cc.id as comment_id',
+          'cc.text as comment_text',
+          'cc.deleted_at as comment_deleted_at',
+          'cc.removed_by_admin as comment_removed_by_admin',
+          'cc.created_at as comment_created_at',
+          'm.id as post_id',
+          'm.text as post_text',
+          'm.kind as post_kind',
+          'm.deleted_at as post_deleted_at',
+          'm.created_at as post_created_at',
+        ])
+        .where('r.id', 'in', [...reportIds])
+        .execute();
+    } catch (error) {
+      if (!isMissingCommentReportsSchema(error)) throw error;
+      this.commentReports.markMissing();
+      return result;
+    }
+    for (const row of rows) {
+      result.set(row.id, {
+        id: row.comment_id,
+        reportedText: row.message_text,
+        currentText: row.comment_deleted_at ? null : row.comment_text,
+        deleted: row.comment_deleted_at !== null,
+        removedByAdmin: row.comment_removed_by_admin !== null,
+        writtenAt: iso(row.comment_created_at)!,
+        post: {
+          id: row.post_id,
+          text: row.post_deleted_at ? null : row.post_text,
+          kind: row.post_kind,
+          deleted: row.post_deleted_at !== null,
+          sentAt: iso(row.post_created_at)!,
+        },
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Decide a report: dismiss it, remove the reported message (or, D-65, comment) for everyone (O-18: only a reported
+   * message or comment), or suspend or ban the reported user (banning: Super Admins). Recorded with the admin, never
+   * changed afterwards.
    */
   async decideReport(admin: AdminContext, reportId: string, decision: 'dismissed' | 'message_removed' | 'user_suspended' | 'user_banned', note: string | undefined, info: RequestInfo): Promise<AdminReport> {
     if (decision === 'user_banned' && admin.role !== 'super_admin') throw new AppError(HttpStatus.FORBIDDEN, 'FORBIDDEN');
     let notice: Awaited<ReturnType<AdminConsoleService['applyUserAction']>> = null;
     let reportedUserId = '';
+    // D-65: only once the update exists may app.reports.comment_id be named (looked up before the transaction).
+    const commentReports = decision === 'message_removed' && (await this.commentReports.available());
     await this.updateLog.run(async (trx, updates) => {
       const report = await trx.selectFrom('app.reports').select(['id', 'reported_user_id', 'message_id', 'conversation_id']).where('id', '=', reportId).executeTakeFirst();
       if (!report) throw notFound();
@@ -421,8 +483,10 @@ export class AdminConsoleService {
         .executeTakeFirst();
       if (!recorded) throw new AppError(HttpStatus.CONFLICT, 'CONFLICT');
       if (decision === 'message_removed') {
-        if (!report.message_id) throw new AppError(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED');
-        await this.removeMessage(trx, updates, admin, report.message_id);
+        const commentId = !report.message_id && commentReports ? ((await trx.selectFrom('app.reports').select('comment_id').where('id', '=', reportId).executeTakeFirst())?.comment_id ?? null) : null;
+        if (report.message_id) await this.removeMessage(trx, updates, admin, report.message_id);
+        else if (commentId) await this.removeComment(trx, admin, commentId);
+        else throw new AppError(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED');
       }
       if (decision === 'user_suspended' || decision === 'user_banned') {
         const status = await trx.selectFrom('app.users').select('status').where('id', '=', report.reported_user_id).executeTakeFirstOrThrow();
@@ -470,6 +534,37 @@ export class AdminConsoleService {
     updates.addFor(audience, { kind: 'message.deleted', chatId: message.conversation_id, messageId });
     const unpinned = await trx.deleteFrom('app.message_pins').where('message_id', '=', messageId).executeTakeFirst();
     if (Number(unpinned.numDeletedRows) > 0) updates.addFor(audience, { kind: 'message.unpinned', chatId: message.conversation_id, messageId });
+  }
+
+  /**
+   * D-65: removes one comment on a channel post for everyone, by an admin: soft-deleted like a comment its author
+   * deletes (the row stays), with its text in the comment history as removed by that admin (D-17). Comments make no
+   * update log entries (D-62): open comment panels drop it at their next refresh.
+   */
+  private async removeComment(trx: Transaction<Database>, admin: AdminContext, commentId: string): Promise<void> {
+    const comment = await trx
+      .selectFrom('app.channel_comments')
+      .select(['id', 'conversation_id', 'post_message_id', 'author_id', 'text', 'deleted_at'])
+      .where('id', '=', commentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!comment) throw notFound();
+    if (comment.deleted_at !== null || comment.text === null) return;
+    await trx
+      .insertInto('audit.channel_comment_revisions')
+      .values({
+        comment_id: comment.id,
+        conversation_id: comment.conversation_id,
+        post_message_id: comment.post_message_id,
+        author_id: comment.author_id,
+        action: 'deleted',
+        previous_text: comment.text,
+        actor_type: 'admin',
+        actor_id: admin.adminId,
+        session_id: null,
+      })
+      .execute();
+    await trx.updateTable('app.channel_comments').set({ text: null, deleted_at: sql`now()`, removed_by_admin: admin.adminId }).where('id', '=', comment.id).execute();
   }
 
   // --------------------------------------------------------------------------------- audit history

@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/user-auth.guard.js';
 import { AppError } from '../common/app-error.js';
 import { DatabaseService } from '../database/database.service.js';
+import { ChannelCommentsService } from '../groups/channel-comments.service.js';
 import { MessagingLimitsService } from './messaging-limits.service.js';
 import { PermissionService } from './permissions.service.js';
 import { UpdateLogService } from './update-log.service.js';
@@ -19,6 +20,7 @@ export class SafetyService {
     @Inject(UpdateLogService) private readonly updateLog: UpdateLogService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(MessagingLimitsService) private readonly limits: MessagingLimitsService,
+    @Inject(ChannelCommentsService) private readonly comments: ChannelCommentsService,
   ) {}
 
   private async privateChatId(userA: string, userB: string): Promise<string | null> {
@@ -69,9 +71,12 @@ export class SafetyService {
    * Report a user or one of their messages (P-27). Kept permanently; reviewed in Phase 10. Phase 9: every attempt
    * counts against the daily limit, and a message in a channel where the reporter does not see who posts is reported
    * as the channel's post (the server records its author; the answer is the same whoever is named), so reports cannot
-   * be used to find out who posted (D-40).
+   * be used to find out who posted (D-40). D-65: a comment on a channel post is reported by ChannelCommentsService.
    */
   async report(viewerId: string, body: ReportBody): Promise<void> {
+    if (body.commentId) {
+      return this.comments.report(viewerId, { ...body, commentId: body.commentId });
+    }
     if (body.userId === viewerId) {
       throw new AppError(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED');
     }
