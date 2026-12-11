@@ -185,7 +185,20 @@ const REASON_LABELS: Record<(typeof REPORT_REASONS)[number], string> = {
 };
 
 /** Report a user or one of their messages (P-27). */
-export function ReportDialog({ userId, messageId, onClose, onDone }: { userId: string; messageId?: string; onClose: () => void; onDone: (message: string) => void }) {
+/** Report a user, one of their messages, or (D-65) one of their comments on a channel post. */
+export function ReportDialog({
+  userId,
+  messageId,
+  commentId,
+  onClose,
+  onDone,
+}: {
+  userId: string;
+  messageId?: string;
+  commentId?: string;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
   const store = useMessagingStore();
   const [reason, setReason] = useState<(typeof REPORT_REASONS)[number] | null>(null);
   const [details, setDetails] = useState('');
@@ -197,7 +210,7 @@ export function ReportDialog({ userId, messageId, onClose, onDone }: { userId: s
     setBusy(true);
     setError(null);
     try {
-      await store.report({ userId, reason, ...(messageId ? { messageId } : {}), ...(details.trim() ? { details: details.trim() } : {}) });
+      await store.report({ userId, reason, ...(commentId ? { commentId } : messageId ? { messageId } : {}), ...(details.trim() ? { details: details.trim() } : {}) });
       onDone('Report sent. Thank you.');
     } catch (caught) {
       setError(errorMessage(caught));
@@ -206,7 +219,7 @@ export function ReportDialog({ userId, messageId, onClose, onDone }: { userId: s
   }
 
   return (
-    <Dialog title={messageId ? 'Report message' : 'Report user'} onClose={onClose}>
+    <Dialog title={commentId ? 'Report comment' : messageId ? 'Report message' : 'Report user'} onClose={onClose}>
       <form
         className="flex flex-col gap-4"
         onSubmit={(event) => {

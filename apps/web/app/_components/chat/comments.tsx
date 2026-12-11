@@ -9,6 +9,7 @@ import { useMessagingStore } from '../../_lib/messaging/context';
 import { MEDIA_LABEL } from '../../_lib/messaging/media';
 import { useSwipeBack } from '../../_lib/swipe-back';
 import { Avatar, formatDateTime } from '../ui';
+import { ReportDialog } from './dialogs';
 import { dayLabel, timeOf } from './format';
 import { ActionMenu, type MenuItem } from './menu';
 import { RichText } from './message-item';
@@ -26,7 +27,7 @@ type Mode = { kind: 'normal' } | { kind: 'reply'; comment: ChannelComment } | { 
 /**
  * A channel post's comments, in a panel beside the chat (like the channel info): oldest first, with the author's name
  * and picture, time, edited mark and replies; the author edits and deletes their own, admins who may delete messages
- * delete any. Comments are not pushed to devices: the open panel looks for new ones every 10 seconds.
+ * delete any, and anyone reports someone else's comment (D-65; one removed by an admin is gone like a deleted one). Comments are not pushed to devices: the open panel looks for new ones every 10 seconds.
  */
 export function CommentsPanel({
   chat,
@@ -54,6 +55,8 @@ export function CommentsPanel({
   const [text, setText] = useState('');
   const [mode, setMode] = useState<Mode>({ kind: 'normal' });
   const [busy, setBusy] = useState(false);
+  /** D-65: the comment being reported (someone else's), in the report dialog. */
+  const [reporting, setReporting] = useState<ChannelComment | null>(null);
   /** Pages shown: a refresh loads as many again, so "Show more" is not undone every 10 seconds. */
   const pages = useRef(1);
   /** The client id of the comment being written, kept for retries until it is stored (never stored twice). */
@@ -176,6 +179,7 @@ export function CommentsPanel({
           },
         ]
       : []),
+    ...(!comment.mine && !comment.author.deleted ? [{ label: 'Report', icon: 'flag' as const, danger: true, onSelect: () => setReporting(comment) }] : []),
     ...(comment.canDelete ? [{ label: 'Delete', icon: 'delete' as const, danger: true, onSelect: () => void remove(comment) }] : []),
   ];
 
@@ -311,6 +315,17 @@ export function CommentsPanel({
           </div>
         ) : null}
       </aside>
+      {reporting ? (
+        <ReportDialog
+          userId={reporting.author.id}
+          commentId={reporting.id}
+          onClose={() => setReporting(null)}
+          onDone={(message) => {
+            setReporting(null);
+            onNotice(message);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
