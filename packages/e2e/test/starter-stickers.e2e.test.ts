@@ -99,9 +99,34 @@ describe.runIf(enabled)('Phase 14.3 starter sticker packs', () => {
     await faces.getByRole('button', { name: /Show all \d+ stickers/ }).click();
     expect(await faces.getByRole('listitem').count()).toBe(manifest.packs[0]!.stickers.length);
 
+    // D-66: six packs of previews load a few pictures at a time, never all at once.
+    const isPreview = (url: string) => /\/v1\/admin\/stickers\/[^/]+\/image$/.test(new URL(url).pathname);
+    let inFlight = 0;
+    let mostAtOnce = 0;
+    let previews = 0;
+    admin.on('request', (request) => {
+      if (!isPreview(request.url())) return;
+      previews += 1;
+      inFlight += 1;
+      mostAtOnce = Math.max(mostAtOnce, inFlight);
+    });
+    const settled = (request: { url: () => string }) => {
+      if (isPreview(request.url())) inFlight -= 1;
+    };
+    admin.on('requestfinished', settled);
+    admin.on('requestfailed', settled);
+
     // Again: nothing is added twice.
     await admin.reload();
     await admin.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Stickers and GIFs' }).click();
+    await admin
+      .getByRole('article', { name: 'Pack Faces' })
+      .getByRole('img', { name: `Sticker ${manifest.packs[0]!.stickers[0]!.emoji}` })
+      .first()
+      .waitFor({ timeout: 30_000 });
+    await expect.poll(() => previews, { timeout: 30_000 }).toBeGreaterThanOrEqual(12);
+    expect(mostAtOnce).toBeGreaterThan(0);
+    expect(mostAtOnce).toBeLessThanOrEqual(3);
     await admin.getByRole('button', { name: 'Add starter stickers' }).click();
     await admin.getByText('All starter stickers are in.').waitFor({ timeout: 60_000 });
     expect((await query<{ n: number }>(stack.ownerUrl, 'select count(*)::int as n from app.stickers')).rows[0]!.n).toBe(TOTAL);
