@@ -57,6 +57,12 @@ describe.runIf(enabled)('one site: /, /login, /admin, /admin/login, /api (D-36)'
     const robots = await html('/robots.txt');
     expect(robots.status).toBe(200);
     expect(robots.body).toMatch(/^Disallow: \/$/m);
+    // iPhone: Safari's Smart App Banner for the Bedo Family app, and Apple's link file (Universal Links) as JSON.
+    expect(login.body).toContain('<meta name="apple-itunes-app" content="app-id=6821603088"/>');
+    const aasa = await fetch(`${SITE_URL}/.well-known/apple-app-site-association`);
+    expect(aasa.status).toBe(200);
+    expect(aasa.headers.get('content-type')).toContain('application/json');
+    expect((await aasa.json()).applinks.details[0].appIDs).toEqual(['ZT5JLY492X.com.bedochat.app']);
 
     const ready = await fetch(`${API_URL}/health/ready`);
     expect(ready.status).toBe(200);

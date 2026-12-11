@@ -220,6 +220,34 @@ const RESULT_CHECKS = {
      or has_column_privilege('bedo_runtime', 'app.messages', 'topic_id', 'update') then
     raise exception 'Stopped: bedo_runtime privileges on the topic tables are not as expected (nothing was kept)';
   end if;`,
+  '20261212120000': `
+  if not exists (select 1 from information_schema.columns where table_schema = 'app' and table_name = 'reports' and column_name = 'comment_id'
+                 and is_nullable = 'YES' and column_default is null)
+     or not exists (select 1 from information_schema.columns where table_schema = 'app' and table_name = 'channel_comments' and column_name = 'removed_by_admin'
+                    and is_nullable = 'YES' and column_default is null)
+     or not exists (select 1 from pg_indexes where schemaname = 'app' and tablename = 'reports' and indexname = 'reports_comment_idx'
+                    and indexdef like '%WHERE (comment_id IS NOT NULL)%') then
+    raise exception 'Stopped: app.reports.comment_id, app.channel_comments.removed_by_admin (nullable, no default) or the report index is missing (nothing was kept)';
+  end if;
+  if exists (select 1 from app.reports where comment_id is not null) or exists (select 1 from app.channel_comments where removed_by_admin is not null) then
+    raise exception 'Stopped: the new columns must start empty (nothing was kept)';
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'app.reports'::regclass and conname = 'reports_comment_has_channel' and contype = 'c')
+     or not exists (select 1 from pg_constraint where conrelid = 'app.channel_comments'::regclass and conname = 'channel_comments_deleted_by'
+                    and contype = 'c' and pg_get_constraintdef(oid) like '%removed_by_admin%')
+     or (select count(*) from pg_trigger where tgrelid = 'app.channel_comments'::regclass and not tgisinternal
+         and tgname in ('channel_comments_no_delete', 'channel_comments_no_truncate', 'channel_comments_guard_update',
+                        'channel_comments_require_revision', 'channel_comments_require_admin_revision')) <> 5 then
+    raise exception 'Stopped: the checks and guards of app.reports and app.channel_comments are not as expected (nothing was kept)';
+  end if;
+  if not has_column_privilege('bedo_runtime', 'app.channel_comments', 'removed_by_admin', 'update')
+     or has_column_privilege('bedo_runtime', 'app.channel_comments', 'author_id', 'update')
+     or has_table_privilege('bedo_runtime', 'app.channel_comments', 'delete')
+     or not has_table_privilege('bedo_runtime', 'app.reports', 'insert')
+     or has_column_privilege('bedo_runtime', 'app.reports', 'comment_id', 'update')
+     or has_table_privilege('bedo_runtime', 'app.reports', 'delete') then
+    raise exception 'Stopped: bedo_runtime privileges on app.reports and app.channel_comments are not as expected (nothing was kept)';
+  end if;`,
 };
 
 /**

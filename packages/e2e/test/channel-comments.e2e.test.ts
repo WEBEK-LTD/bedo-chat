@@ -1,6 +1,6 @@
 import { type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { launchBrowser, query, type Stack, startStack, waitForCode, WEB_URL } from './stack.js';
+import { ADMIN_PASSWORD, ADMIN_URL, createAdmin, launchBrowser, query, type Stack, startStack, totpNow, waitForCode, WEB_URL } from './stack.js';
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
 
@@ -13,11 +13,13 @@ async function shot(page: Page, name: string) {
 
 const OWNER = '+201000018001';
 const READER = '+201000018002';
+const MODERATOR = '+201000018901';
 
 /**
  * Comments on channel posts in a real browser: off until the channel's owner turns them on in the channel info; then a
- * subscriber opens a post's comments, comments, edits and replies; the owner sees the comments and deletes one. With
- * comments turned off again the button under the post goes. No Content-Security-Policy violation anywhere.
+ * subscriber opens a post's comments, comments, edits and replies; the owner sees the comments and deletes one. D-65:
+ * the subscriber reports a comment and a Moderator removes it in the Admin Dashboard. With comments turned off again
+ * the button under the post goes. No Content-Security-Policy violation anywhere.
  */
 describe.runIf(enabled)('comments on channel posts in the browser', () => {
   let stack: Stack;
@@ -200,6 +202,71 @@ describe.runIf(enabled)('comments on channel posts in the browser', () => {
     await panel.getByText('Reminder: bring your goggles.').waitFor({ timeout: 20_000 });
     await panel.getByRole('button', { name: 'Close comments' }).click();
     await commentsPanel(owner).getByRole('button', { name: 'Close comments' }).click();
+  });
+
+  it('D-65: a subscriber reports a comment; a Moderator removes it for everyone in the Admin Dashboard', async () => {
+    await openChannel(reader);
+    await messages(reader).getByTestId('comments-button').click();
+    const panel = commentsPanel(reader);
+    const reported = panel.getByTestId('comment').filter({ hasText: 'Reminder: bring your goggles.' });
+    await reported.waitFor();
+    // Only other people's comments can be reported.
+    await panel.getByTestId('comment').filter({ hasText: 'Yes, Friday is fine.' }).getByRole('button', { name: 'Actions for the comment by Olga Teacher' }).click();
+    await reader.getByRole('menuitem', { name: 'Report' }).waitFor();
+    await reader.keyboard.press('Escape');
+    await reported.getByRole('button', { name: 'Actions for the comment by Olga Teacher' }).click();
+    await reader.getByRole('menuitem', { name: 'Report' }).click();
+    const dialog = reader.getByRole('dialog', { name: 'Report comment' });
+    await dialog.getByLabel('Harassment').check();
+    await dialog.getByLabel('Details (optional)').fill('Not about the lab');
+    await dialog.getByRole('button', { name: 'Send report' }).click();
+    await reader.getByText('Report sent. Thank you.').waitFor();
+    await dialog.waitFor({ state: 'detached' });
+    const stored = await query<{ reason: string; message_text: string; comment_id: string | null }>(stack.ownerUrl, 'select reason, message_text, comment_id from app.reports');
+    expect(stored.rows).toEqual([{ reason: 'harassment', message_text: 'Reminder: bring your goggles.', comment_id: expect.any(String) }]);
+
+    const moderatorSecret = await createAdmin(stack, MODERATOR, 'Floor Moderator', 'moderator');
+    const admin = await newPage('admin');
+    await admin.goto(`${ADMIN_URL}/login`);
+    await admin.getByLabel('Phone number').fill(MODERATOR);
+    await admin.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD);
+    await admin.getByRole('button', { name: 'Continue' }).click();
+    await admin.getByLabel('Authenticator code').fill(totpNow(moderatorSecret));
+    await admin.getByRole('button', { name: 'Sign in' }).click();
+    await admin.getByRole('heading', { name: 'Overview' }).waitFor();
+    await admin.getByRole('button', { name: 'Reports' }).click();
+    const card = admin.getByRole('listitem', { name: 'Report about Olga Teacher' });
+    const quoted = card.getByRole('figure', { name: 'Reported comment' });
+    await quoted.getByText('Reminder: bring your goggles.').waitFor();
+    await quoted.getByText('Lab reports are due on Thursday').waitFor();
+    await card.getByText('channel “Physics news”').waitFor();
+    await card.getByText('Not about the lab').waitFor();
+    // O-18: only the reported comment, not the others under the post.
+    expect(await card.getByText('Yes, Friday is fine.').count()).toBe(0);
+    await shot(admin, '82-admin-comment-report');
+    expect(await card.getByRole('button', { name: 'Remove message' }).count()).toBe(0);
+    await card.getByRole('button', { name: 'Remove comment' }).click();
+    await card.getByText('The comment is deleted for everyone under the post.', { exact: false }).waitFor();
+    await card.getByRole('button', { name: 'Confirm decision' }).click();
+    await card.getByText(/Comment removed by Floor Moderator/).waitFor();
+    await quoted.getByText('removed by an admin', { exact: false }).waitFor();
+
+    // Gone for everyone, like a deleted comment (the open panel looks again every 10 seconds).
+    await reported.waitFor({ state: 'detached', timeout: 20_000 });
+    await panel.getByRole('heading', { name: '1 comment' }).waitFor();
+    await panel.getByRole('button', { name: 'Close comments' }).click();
+    const removed = await query<{ text: string | null; deleted_by: string | null; by_admin: boolean }>(
+      stack.ownerUrl,
+      `select text, deleted_by, removed_by_admin is not null as by_admin from app.channel_comments where id = $1`,
+      [stored.rows[0]!.comment_id],
+    );
+    expect(removed.rows).toEqual([{ text: null, deleted_by: null, by_admin: true }]);
+    const history = await query<{ action: string; previous_text: string; actor_type: string }>(
+      stack.ownerUrl,
+      'select action, previous_text, actor_type from audit.channel_comment_revisions where comment_id = $1',
+      [stored.rows[0]!.comment_id],
+    );
+    expect(history.rows).toEqual([{ action: 'deleted', previous_text: 'Reminder: bring your goggles.', actor_type: 'admin' }]);
   });
 
   it('removes the button when the owner turns comments off', async () => {

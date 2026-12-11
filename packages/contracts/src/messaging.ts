@@ -316,18 +316,25 @@ export const updateFolderBodySchema = z
 // ---------------------------------------------------------------------------------------- Safety
 
 export const REPORT_REASONS = ['spam', 'harassment', 'inappropriate_content', 'other'] as const;
-export const reportBodySchema = z.object({
-  userId: uuid,
-  /** Report one message of that user (from a chat the signed-in user is in). */
-  messageId: uuid.optional(),
-  reason: z.enum(REPORT_REASONS),
-  details: z
-    .string()
-    .trim()
-    .min(1)
-    .refine((text) => characterCount(text) <= MESSAGING_RULES.reportDetailsMaxLength, `at most ${MESSAGING_RULES.reportDetailsMaxLength} characters`)
-    .optional(),
-});
+export const reportBodySchema = z
+  .object({
+    userId: uuid,
+    /** Report one message of that user (from a chat the signed-in user is in). */
+    messageId: uuid.optional(),
+    /**
+     * D-65: report one comment of that user on a channel post the signed-in user can see (not with messageId). Until
+     * the owner runs database update 20261212120000 the answer is 503 FEATURE_UNAVAILABLE.
+     */
+    commentId: uuid.optional(),
+    reason: z.enum(REPORT_REASONS),
+    details: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((text) => characterCount(text) <= MESSAGING_RULES.reportDetailsMaxLength, `at most ${MESSAGING_RULES.reportDetailsMaxLength} characters`)
+      .optional(),
+  })
+  .refine((body) => !(body.messageId && body.commentId), { message: 'a message or a comment, not both', path: ['commentId'] });
 export type ReportBody = z.infer<typeof reportBodySchema>;
 
 /** P-28: sent by the iOS and Android apps only (Phase 12); refused from every other platform. */

@@ -180,6 +180,7 @@ jobs:
           APP=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
           codesign -d --entitlements - --xml "$APP" 2>/dev/null > "$RUNNER_TEMP/entitlements.xml" || true
           grep -q 'aps-environment' "$RUNNER_TEMP/entitlements.xml" || { echo "::error title=iPhone app::the signed app has no push entitlement"; exit 1; }
+          grep -q 'applinks:bedochat.com' "$RUNNER_TEMP/entitlements.xml" || { echo "::error title=iPhone app::the signed app has no Associated Domains entitlement (applinks:bedochat.com)"; exit 1; }
           echo "::notice title=iPhone app::$(codesign -dvv "$APP" 2>&1 | grep -m1 '^Authority='), push: $(grep -o 'production\|development' "$RUNNER_TEMP/entitlements.xml" | head -1)"
           mkdir -p ~/.appstoreconnect/private_keys
           printf '%s\n' "$ASC_KEY" > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8

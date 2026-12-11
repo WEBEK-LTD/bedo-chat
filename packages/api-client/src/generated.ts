@@ -2339,6 +2339,7 @@ export const ReportBodyReason = {
 export interface ReportBody {
   userId: string;
   messageId?: string;
+  commentId?: string;
   reason: ReportBodyReason;
   /** @minLength 1 */
   details?: string;
@@ -4974,6 +4975,30 @@ export type AdminReportsResponseReportsItemMessage = {
   sentAt: string;
 } | null;
 
+export type AdminReportsResponseReportsItemCommentPost = {
+  id: string;
+  /** @nullable */
+  text: string | null;
+  kind: string;
+  deleted: boolean;
+  sentAt: string;
+};
+
+/**
+ * @nullable
+ */
+export type AdminReportsResponseReportsItemComment = {
+  id: string;
+  /** @nullable */
+  reportedText: string | null;
+  /** @nullable */
+  currentText: string | null;
+  deleted: boolean;
+  removedByAdmin: boolean;
+  writtenAt: string;
+  post: AdminReportsResponseReportsItemCommentPost;
+} | null;
+
 export type AdminReportsResponseReportsItemDecisionDecision = typeof AdminReportsResponseReportsItemDecisionDecision[keyof typeof AdminReportsResponseReportsItemDecisionDecision];
 
 
@@ -5007,6 +5032,8 @@ export type AdminReportsResponseReportsItem = {
   chat: AdminReportsResponseReportsItemChat;
   /** @nullable */
   message: AdminReportsResponseReportsItemMessage;
+  /** @nullable */
+  comment: AdminReportsResponseReportsItemComment;
   /** @nullable */
   decision: AdminReportsResponseReportsItemDecision;
   otherReports: number;
@@ -5108,6 +5135,30 @@ export type AdminReportMessage = {
   sentAt: string;
 } | null;
 
+export type AdminReportCommentPost = {
+  id: string;
+  /** @nullable */
+  text: string | null;
+  kind: string;
+  deleted: boolean;
+  sentAt: string;
+};
+
+/**
+ * @nullable
+ */
+export type AdminReportComment = {
+  id: string;
+  /** @nullable */
+  reportedText: string | null;
+  /** @nullable */
+  currentText: string | null;
+  deleted: boolean;
+  removedByAdmin: boolean;
+  writtenAt: string;
+  post: AdminReportCommentPost;
+} | null;
+
 export type AdminReportDecisionDecision = typeof AdminReportDecisionDecision[keyof typeof AdminReportDecisionDecision];
 
 
@@ -5141,6 +5192,8 @@ export interface AdminReport {
   chat: AdminReportChat;
   /** @nullable */
   message: AdminReportMessage;
+  /** @nullable */
+  comment: AdminReportComment;
   /** @nullable */
   decision: AdminReportDecision;
   otherReports: number;
@@ -8040,7 +8093,7 @@ export const getReportUserUrl = () => {
 }
 
 /**
- * @summary Report a user or a message (P-27)
+ * @summary Report a user, a message, or a comment on a channel post (P-27, D-65)
  */
 export const reportUser = async (reportBody: ReportBody, options?: Parameters<typeof apiFetch>[1]): Promise<OkResponse> => {
 
@@ -10990,7 +11043,7 @@ export const getAdminListReportsUrl = (params?: AdminListReportsParams,) => {
 }
 
 /**
- * @summary Reports, open or decided, with the reported message only (O-18)
+ * @summary Reports, open or decided, with the reported message or comment only (O-18, D-65)
  */
 export const adminListReports = async (params?: AdminListReportsParams, options?: Parameters<typeof apiFetch>[1]): Promise<AdminReportsResponse> => {
 
@@ -11014,7 +11067,7 @@ export const getAdminDecideReportUrl = (id: string,) => {
 }
 
 /**
- * @summary Dismiss, remove the message, suspend or ban (Super Admin) the reported user
+ * @summary Dismiss, remove the message or comment, suspend or ban (Super Admin) the reported user
  */
 export const adminDecideReport = async (id: string,
     adminDecideReportBody: AdminDecideReportBody, options?: Parameters<typeof apiFetch>[1]): Promise<AdminReport> => {
