@@ -6,6 +6,7 @@ import { badgeCount } from '@bedo/contracts';
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { MessagingProvider, useMessaging, useMessagingStore } from '../_lib/messaging/context';
+import { offerAndroidApp, PLAY_STORE_URL, snoozeAppBanner } from '../_lib/get-app';
 import { appSetBadge } from '../_lib/native-app';
 import { enablePush, pushBannerSnoozed, pushTurnedOff, resumePush, snoozePushBanner } from '../_lib/push';
 import { useSession } from '../_lib/session';
@@ -31,6 +32,9 @@ export function ChatShell() {
   const [alert, setAlert] = useState<SecurityNotice | null>(null);
   /** D-55: notifications are not on for this device yet and a click is needed to ask: offer the button. */
   const [offerPush, setOfferPush] = useState(false);
+  /** 2026-12-11: an Android phone's browser is offered the Android app (its notifications), before Web Push. */
+  const [offerApp, setOfferApp] = useState(false);
+  useEffect(() => setOfferApp(offerAndroidApp()), []);
 
   useEffect(() => {
     if (state.status === 'signedOut' || (state.status === 'signedIn' && !state.me.profileComplete)) {
@@ -86,7 +90,12 @@ export function ChatShell() {
         deletionRequested={me.status === 'deletion_requested'}
         alert={alert}
         onDismissAlert={() => void dismissAlert()}
-        offerPush={offerPush}
+        offerPush={offerPush && !offerApp}
+        offerApp={offerApp}
+        onSnoozeApp={() => {
+          snoozeAppBanner();
+          setOfferApp(false);
+        }}
         onTurnOnPush={() => void turnOnPush()}
         onSnoozePush={() => {
           snoozePushBanner();
@@ -117,6 +126,8 @@ function ChatArea({
   alert,
   onDismissAlert,
   offerPush,
+  offerApp,
+  onSnoozeApp,
   onTurnOnPush,
   onSnoozePush,
   onOpenSettings,
@@ -127,6 +138,8 @@ function ChatArea({
   alert: SecurityNotice | null;
   onDismissAlert: () => void;
   offerPush: boolean;
+  offerApp: boolean;
+  onSnoozeApp: () => void;
   onTurnOnPush: () => void;
   onSnoozePush: () => void;
   onOpenSettings: (section: SettingsSection) => void;
@@ -281,6 +294,23 @@ function ChatArea({
                   Review devices
                 </Button>
               ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {offerApp ? (
+          <div role="region" aria-label="Get the app" className="mx-3 mb-2 flex flex-col gap-2 rounded-md border border-line bg-accent-soft/50 p-3 text-sm">
+            <div className="flex items-start gap-2">
+              <Icon name="notifications_active" size={20} className="shrink-0 text-accent" />
+              <span>Get the Bedo Family app to receive notifications when new messages arrive.</span>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" className="h-8 px-2" onClick={onSnoozeApp}>
+                Not now
+              </Button>
+              <a href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer" className="inline-flex h-8 items-center rounded-sm bg-accent px-3 text-sm font-semibold text-on-accent shadow-sm transition-[background-color,transform] duration-150 hover:bg-accent-hover active:scale-[0.98]">
+                Get it on Google Play
+              </a>
             </div>
           </div>
         ) : null}

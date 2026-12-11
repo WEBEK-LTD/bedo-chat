@@ -24,6 +24,9 @@ export const metadata: Metadata = {
     apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180' }],
   },
   appleWebApp: { capable: true, title: 'Bedo Family', statusBarStyle: 'default' },
+  // 2026-12-11: Safari on iPhone shows Apple's Smart App Banner (Open / Get the Bedo Family app). Never shown inside the
+  // app itself or in other browsers.
+  itunes: { appId: '6821603088' },
   formatDetection: { telephone: false },
 };
 

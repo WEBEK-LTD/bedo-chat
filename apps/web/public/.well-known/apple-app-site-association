@@ -1,0 +1,18 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["ZT5JLY492X.com.bedochat.app"],
+        "components": [
+          { "/": "/admin", "exclude": true },
+          { "/": "/admin/*", "exclude": true },
+          { "/": "/api/*", "exclude": true },
+          { "/": "/privacy*", "exclude": true },
+          { "/": "/support*", "exclude": true },
+          { "/": "/.well-known/*", "exclude": true },
+          { "/": "/*" }
+        ]
+      }
+    ]
+  }
+}

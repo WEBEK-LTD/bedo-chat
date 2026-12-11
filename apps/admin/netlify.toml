@@ -116,3 +116,10 @@
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Content-Security-Policy = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+
+# 2026-12-11: Apple's link file for the iPhone app (Universal Links, applinks:bedochat.com): bedochat.com links open the
+# Bedo Family app when it is installed. It has no file extension, so its type is set here.
+[[headers]]
+  for = "/.well-known/apple-app-site-association"
+  [headers.values]
+    Content-Type = "application/json"

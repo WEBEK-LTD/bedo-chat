@@ -15,6 +15,9 @@ const BEN = '+201000016002';
 const CARA = '+201000016003';
 const DAN = '+201000016004';
 const EVA = '+201000016005';
+const FAY = '+201000016006';
+const GUS = '+201000016007';
+const ANDROID_CHROME = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const ANDROID_TOKEN = `e2e-android:APA91b${'x'.repeat(60)}`;
 
 /**
@@ -122,7 +125,7 @@ describe.runIf(enabled)('D-55 notifications on from the start', () => {
   beforeAll(async () => {
     stack = await startStack();
     browser = await launchBrowser();
-    for (const phone of [ANA, BEN, CARA, DAN, EVA]) {
+    for (const phone of [ANA, BEN, CARA, DAN, EVA, FAY, GUS]) {
       await query(stack.ownerUrl, 'insert into app.academy_phone_list (phone, added_by) values ($1, gen_random_uuid())', [phone]);
     }
   });
@@ -199,6 +202,36 @@ describe.runIf(enabled)('D-55 notifications on from the start', () => {
     await page.getByText('Notifications are off for Bedo Family on this phone.').waitFor();
     await page.getByRole('button', { name: 'Open Settings' }).click();
     await expect.poll(() => sentToApp(page)).toContain('open-settings');
+  });
+
+  it('offers the Android app (Google Play) in an Android phone\'s browser instead of browser notifications, not in the app', async () => {
+    const context = await browser.newContext({ userAgent: ANDROID_CHROME });
+    contexts.push(context);
+    await context.addInitScript({ content: fakePushService('fay') });
+    const page = await context.newPage();
+    page.on('pageerror', (error) => violations.push(`fay page error: ${error.message}`));
+    await signIn(page, FAY, 'Fay Gomez');
+    const getApp = page.getByRole('region', { name: 'Get the app' });
+    await getApp.waitFor({ timeout: 15_000 });
+    const link = getApp.getByRole('link', { name: 'Get it on Google Play' });
+    expect(await link.getAttribute('href')).toBe('https://play.google.com/store/apps/details?id=com.bedochat.app');
+    expect(await offer(page).count()).toBe(0);
+    await shot(page, '161-get-the-app');
+    // "Not now" hides it for 30 days on this device.
+    await getApp.getByRole('button', { name: 'Not now' }).click();
+    await getApp.waitFor({ state: 'detached' });
+    const until = await page.evaluate(() => Number(localStorage.getItem('bedo-get-app-banner-snoozed-until')));
+    expect(until - Date.now()).toBeGreaterThan(29 * 24 * 60 * 60 * 1000);
+
+    // Inside the Android app (same phone, same browser engine) it never shows.
+    const appContext = await browser.newContext({ userAgent: ANDROID_CHROME });
+    contexts.push(appContext);
+    await appContext.addInitScript({ content: fakeAndroidApp('default') });
+    const inApp = await appContext.newPage();
+    await signIn(inApp, GUS, 'Gus Hall');
+    await inApp.getByRole('searchbox', { name: 'Search' }).waitFor();
+    await inApp.waitForTimeout(1_500);
+    expect(await inApp.getByRole('region', { name: 'Get the app' }).count()).toBe(0);
   });
 
   it('puts the offer off for a week with "Not now"', async () => {

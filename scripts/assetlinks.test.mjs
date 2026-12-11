@@ -43,3 +43,20 @@ test('the Android app does not back up the web view (its sign-in cookies)', () =
   const manifest = readFileSync(new URL('../apps/android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
   assert.match(manifest, /android:allowBackup="false"/);
 });
+
+test('apple-app-site-association lets the iPhone app open bedochat.com links, never the admin pages or the API', () => {
+  const aasa = JSON.parse(readFileSync(new URL('../apps/web/public/.well-known/apple-app-site-association', import.meta.url), 'utf8'));
+  const [detail] = aasa.applinks.details;
+  assert.deepEqual(detail.appIDs, ['ZT5JLY492X.com.bedochat.app']);
+  const excluded = detail.components.filter((component) => component.exclude).map((component) => component['/']);
+  for (const path of ['/admin', '/admin/*', '/api/*']) assert.ok(excluded.includes(path), path);
+  assert.deepEqual(detail.components.at(-1), { '/': '/*' });
+  for (const file of ['Release', 'Debug']) {
+    const entitlements = readFileSync(new URL(`../apps/ios/BedoChat/${file}.entitlements`, import.meta.url), 'utf8');
+    assert.match(entitlements, /<string>applinks:bedochat\.com<\/string>/, file);
+  }
+  for (const toml of ['web', 'admin']) {
+    const rules = readFileSync(new URL(`../apps/${toml}/netlify.toml`, import.meta.url), 'utf8');
+    assert.match(rules, /for = "\/\.well-known\/apple-app-site-association"\n {2}\[headers\.values\]\n {4}Content-Type = "application\/json"/, toml);
+  }
+});

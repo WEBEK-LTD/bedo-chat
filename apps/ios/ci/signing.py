@@ -88,13 +88,17 @@ def setup(workdir: str) -> None:
         sys.exit(1)
     bundle_id = bundle_ids[0]['id']
     capabilities = call('GET', f'/bundleIds/{bundle_id}/bundleIdCapabilities').get('data', [])
-    if not any(item['attributes']['capabilityType'] == 'PUSH_NOTIFICATIONS' for item in capabilities):
-        call('POST', '/bundleIdCapabilities', {'data': {
-            'type': 'bundleIdCapabilities',
-            'attributes': {'capabilityType': 'PUSH_NOTIFICATIONS'},
-            'relationships': {'bundleId': {'data': {'type': 'bundleIds', 'id': bundle_id}}},
-        }})
-        print('Turned on Push Notifications for the bundle ID')
+    present = {item['attributes']['capabilityType'] for item in capabilities}
+    # Push Notifications (D-53) and Associated Domains (2026-12-11: bedochat.com links open the app, Universal Links).
+    # The profile made below includes every capability turned on here.
+    for capability, label in (('PUSH_NOTIFICATIONS', 'Push Notifications'), ('ASSOCIATED_DOMAINS', 'Associated Domains')):
+        if capability not in present:
+            call('POST', '/bundleIdCapabilities', {'data': {
+                'type': 'bundleIdCapabilities',
+                'attributes': {'capabilityType': capability},
+                'relationships': {'bundleId': {'data': {'type': 'bundleIds', 'id': bundle_id}}},
+            }})
+            print(f'Turned on {label} for the bundle ID')
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     csr = (
