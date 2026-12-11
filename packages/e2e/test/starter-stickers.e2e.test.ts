@@ -124,7 +124,15 @@ describe.runIf(enabled)('Phase 14.3 starter sticker packs', () => {
       .getByRole('img', { name: `Sticker ${manifest.packs[0]!.stickers[0]!.emoji}` })
       .first()
       .waitFor({ timeout: 30_000 });
-    await expect.poll(() => previews, { timeout: 30_000 }).toBeGreaterThanOrEqual(12);
+    // Only stickers near the screen load; scrolling through every pack loads the rest, still a few at a time.
+    const onScreen = previews;
+    expect(onScreen).toBeLessThan(manifest.packs.length * 12);
+    for (const pack of manifest.packs) {
+      const article = admin.getByRole('article', { name: `Pack ${pack.name}` });
+      await article.getByRole('listitem').last().scrollIntoViewIfNeeded();
+      await article.getByRole('img').first().waitFor({ timeout: 30_000 });
+    }
+    await expect.poll(() => previews, { timeout: 30_000 }).toBeGreaterThan(onScreen);
     expect(mostAtOnce).toBeGreaterThan(0);
     expect(mostAtOnce).toBeLessThanOrEqual(3);
     await admin.getByRole('button', { name: 'Add starter stickers' }).click();
