@@ -1,5 +1,5 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
-import { type ChannelComment, type ChannelCommentsResponse, type Chat, COMMENT_RULES, type CreateCommentBody } from '@bedo/contracts';
+import { type ChannelComment, type ChannelCommentsResponse, type Chat, COMMENT_RULES, type CreateCommentBody, type ReportBody } from '@bedo/contracts';
 import type { ChannelCommentsTable, Database } from '@bedo/db';
 import { type Selectable, sql, type Transaction } from 'kysely';
 import type { Executor } from '../audit/audit.service.js';
@@ -12,8 +12,10 @@ import { type ChatAccess, PermissionService } from '../messaging/permissions.ser
 import { UpdateLogService } from '../messaging/update-log.service.js';
 import { ViewsService } from '../messaging/views.service.js';
 import { ChannelCommentsFeature, missingTable } from './channel-comments.feature.js';
+import { CommentReportsSchemaService, isMissingCommentReportsSchema } from './comment-reports-schema.service.js';
 
-type CommentRow = Selectable<ChannelCommentsTable>;
+/** The columns read for comment views (never removed_by_admin: it exists only from update 20261212120000, D-65). */
+type CommentRow = Omit<Selectable<ChannelCommentsTable>, 'removed_by_admin'>;
 
 const notFound = () => new AppError(HttpStatus.NOT_FOUND, 'NOT_FOUND');
 const notAllowed = () => new AppError(HttpStatus.FORBIDDEN, 'NOT_ALLOWED');
@@ -67,6 +69,7 @@ export class ChannelCommentsService {
     @Inject(UpdateLogService) private readonly updateLog: UpdateLogService,
     @Inject(ChatsService) private readonly chats: ChatsService,
     @Inject(ChannelCommentsFeature) private readonly feature: ChannelCommentsFeature,
+    @Inject(CommentReportsSchemaService) private readonly reportsSchema: CommentReportsSchemaService,
   ) {}
 
   private get db() {
@@ -320,6 +323,56 @@ export class ChannelCommentsService {
       });
       return this.viewOne(auth.userId, commentId);
     });
+  }
+
+  // ------------------------------------------------------------------------------------------ reports
+
+  /**
+   * D-65: report someone else's comment (POST /v1/reports with commentId), with the same reasons, details and daily
+   * limit as a reported message (P-27). The reporter must see the post as for listing its comments (a member of the
+   * channel, the post neither deleted nor hidden for them), also while comments are turned off; the comment must exist
+   * and not be deleted. The reported user is the comment's author (comments always show who wrote them, so naming
+   * anyone else is a mistake). The report keeps the channel, the comment and its text at this moment (message_text).
+   * Until the owner runs database update 20261212120000 the answer is 503 FEATURE_UNAVAILABLE, before anything counts.
+   */
+  async report(viewerId: string, body: ReportBody & { commentId: string }): Promise<void> {
+    if (!(await this.feature.available()) || !(await this.reportsSchema.available())) throw unavailable();
+    if (body.userId === viewerId) throw new AppError(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED');
+    await this.limits.reports(viewerId);
+    const db = this.db;
+    try {
+      const comment = await db
+        .selectFrom('app.channel_comments')
+        .select(['id', 'conversation_id', 'post_message_id', 'author_id', 'text', 'deleted_at'])
+        .where('id', '=', body.commentId)
+        .executeTakeFirst();
+      if (!comment || comment.deleted_at !== null || comment.text === null) throw notFound();
+      // The same checks as listing the post's comments (but comments may be off now).
+      const post = await this.post(db, viewerId, comment.post_message_id);
+      if (post.access.conversationId !== comment.conversation_id) throw notFound();
+      if (comment.author_id === viewerId) throw new AppError(HttpStatus.BAD_REQUEST, 'VALIDATION_FAILED');
+      if (comment.author_id !== body.userId) throw notFound();
+      await db
+        .insertInto('app.reports')
+        .values({
+          reporter_id: viewerId,
+          reported_user_id: comment.author_id,
+          conversation_id: comment.conversation_id,
+          message_id: null,
+          comment_id: comment.id,
+          reason: body.reason,
+          details: body.details ?? null,
+          message_text: comment.text,
+        })
+        .execute();
+    } catch (error) {
+      if (missingTable(error)) this.feature.markMissing();
+      if (isMissingCommentReportsSchema(error)) {
+        this.reportsSchema.markMissing();
+        throw unavailable();
+      }
+      throw error;
+    }
   }
 
   /**

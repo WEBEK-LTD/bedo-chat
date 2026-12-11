@@ -22,7 +22,8 @@
 --   22  20261029120000_test_accounts
 --   23  20261115120000_channel_comments
 --   24  20261115130000_group_topics
--- then sets the two limits on bedo_api, checks everything and records the 18 migrations.
+--   25  20261212120000_comment_reports
+-- then sets the two limits on bedo_api, checks everything and records the 19 migrations.
 --
 -- How: SQL Editor -> New query -> paste this whole file -> Run ONCE (role: postgres). No values to change.
 -- One request = one transaction: if any check or statement fails, NOTHING is kept and the message says why.
@@ -1398,7 +1399,96 @@ grant select, insert on app.group_topics to bedo_runtime;
 grant update (title, color, closed_at, closed_by) on app.group_topics to bedo_runtime;
 -- End of the delivered migration file 20261115130000 ------------------------------------------------------------
 
--- Part 20: the runtime login's limits. Through the transaction pooler the API cannot set them per connection, so
+-- Part 20: supabase/migrations/20261212120000_comment_reports.sql, exactly as delivered -------------------------
+-- Bedo Family - reporting comments on channel posts (D-65).
+--
+-- A subscriber reports another person's comment under a channel post, with the same reasons and details as a
+-- reported message. The report names the comment (app.reports.comment_id), keeps its channel in conversation_id and
+-- the comment's text at the time of the report in message_text (the column every report already uses for the reported
+-- text). In the Admin Dashboard an admin can remove the reported comment for everyone: the comment is soft-deleted as
+-- by that admin (app.channel_comments.removed_by_admin, like app.messages.removed_by_admin) and its text is kept in
+-- audit.channel_comment_revisions with the admin as the actor (D-17).
+--
+-- Additive: two new nullable columns (no default, so no stored row is rewritten), one partial index, one check on
+-- app.reports, and one new commit-time trigger. The only replaced object is the check channel_comments_deleted_by of
+-- app.channel_comments (a table that is new and empty on the live site): a deleted comment now names exactly one of
+-- the user who deleted it (deleted_by) or the admin who removed it (removed_by_admin). Every other guard stays as it
+-- is. Until this update is run the API keeps working exactly as before and reporting a comment says "not available".
+
+-------------------------------------------------------------------------------------------------------
+-- Reports about a comment.
+-------------------------------------------------------------------------------------------------------
+alter table app.reports add column comment_id uuid references app.channel_comments (id);
+comment on column app.reports.comment_id is
+  'D-65: the reported comment on a channel post (conversation_id is its channel, message_text its text when reported).';
+-- A comment report names its channel and no message.
+alter table app.reports add constraint reports_comment_has_channel check (comment_id is null or (conversation_id is not null and message_id is null));
+-- Reports about one comment (only reports about comments are in it, so it starts empty).
+create index reports_comment_idx on app.reports (comment_id) where comment_id is not null;
+
+-------------------------------------------------------------------------------------------------------
+-- A comment an admin removed: deleted for everyone, by that admin (not by a user).
+-------------------------------------------------------------------------------------------------------
+alter table app.channel_comments add column removed_by_admin uuid references app.admin_accounts (id);
+comment on column app.channel_comments.removed_by_admin is
+  'D-65: set when an admin removed the comment from the Admin Dashboard (a reported comment); deleted_by is then null.';
+alter table app.channel_comments drop constraint channel_comments_deleted_by;
+alter table app.channel_comments add constraint channel_comments_deleted_by check (
+  (deleted_at is null) = (deleted_by is null and removed_by_admin is null) and (deleted_by is null or removed_by_admin is null)
+);
+
+-- At commit: an admin removal must have its revision in the same transaction, recorded as by that admin. (The existing
+-- trigger channel_comments_require_revision still checks the revision's action and text for every deletion.)
+create function app.require_channel_comment_admin_revision()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if not exists (
+    select 1 from audit.channel_comment_revisions r
+    where r.comment_id = new.id
+      and r.action = 'deleted'
+      and r.actor_type = 'admin'
+      and r.actor_id = new.removed_by_admin
+      and r.tx_id = pg_catalog.pg_current_xact_id()
+  ) then
+    raise exception 'comment % was removed without the admin''s audit record', new.id using errcode = 'integrity_constraint_violation';
+  end if;
+  return null;
+end;
+$$;
+create constraint trigger channel_comments_require_admin_revision
+  after update on app.channel_comments
+  deferrable initially deferred
+  for each row
+  when (new.removed_by_admin is not null)
+  execute function app.require_channel_comment_admin_revision();
+
+-------------------------------------------------------------------------------------------------------
+-- Privileges: only the API's runtime role, only what it needs; nothing for Supabase's client roles.
+-------------------------------------------------------------------------------------------------------
+revoke all on app.reports, app.channel_comments from public;
+revoke all on function app.require_channel_comment_admin_revision() from public;
+do $$
+declare
+  client_role text;
+begin
+  foreach client_role in array array['anon', 'authenticated'] loop
+    if exists (select 1 from pg_roles where rolname = client_role) then
+      execute format('revoke all on app.reports, app.channel_comments from %I', client_role);
+      execute format('revoke all on function app.require_channel_comment_admin_revision() from %I', client_role);
+    end if;
+  end loop;
+end
+$$;
+
+-- app.reports keeps its grants (select and insert cover the new column; reports never change). On comments the API
+-- may set removed_by_admin, besides the columns it could already update.
+grant update (removed_by_admin) on app.channel_comments to bedo_runtime;
+-- End of the delivered migration file 20261212120000 ------------------------------------------------------------
+
+-- Part 21: the runtime login's limits. Through the transaction pooler the API cannot set them per connection, so
 -- they are set on the login itself: no statement runs longer than 15 seconds, and no connection stays idle inside
 -- an open transaction longer than 30 seconds.
 alter role bedo_api set statement_timeout = '15s';
@@ -1421,7 +1511,7 @@ begin
 end
 $bedo_rls$;
 
--- Part 21: check the result, then the bookkeeping rows ---------------------------------------------------
+-- Part 22: check the result, then the bookkeeping rows ---------------------------------------------------
 do $verify$
 begin
   if not exists (select 1 from pg_constraint
@@ -1591,6 +1681,33 @@ begin
      or has_column_privilege('bedo_runtime', 'app.messages', 'topic_id', 'update') then
     raise exception 'Stopped: bedo_runtime privileges on the topic tables are not as expected (nothing was kept)';
   end if;
+  if not exists (select 1 from information_schema.columns where table_schema = 'app' and table_name = 'reports' and column_name = 'comment_id'
+                 and is_nullable = 'YES' and column_default is null)
+     or not exists (select 1 from information_schema.columns where table_schema = 'app' and table_name = 'channel_comments' and column_name = 'removed_by_admin'
+                    and is_nullable = 'YES' and column_default is null)
+     or not exists (select 1 from pg_indexes where schemaname = 'app' and tablename = 'reports' and indexname = 'reports_comment_idx'
+                    and indexdef like '%WHERE (comment_id IS NOT NULL)%') then
+    raise exception 'Stopped: app.reports.comment_id, app.channel_comments.removed_by_admin (nullable, no default) or the report index is missing (nothing was kept)';
+  end if;
+  if exists (select 1 from app.reports where comment_id is not null) or exists (select 1 from app.channel_comments where removed_by_admin is not null) then
+    raise exception 'Stopped: the new columns must start empty (nothing was kept)';
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'app.reports'::regclass and conname = 'reports_comment_has_channel' and contype = 'c')
+     or not exists (select 1 from pg_constraint where conrelid = 'app.channel_comments'::regclass and conname = 'channel_comments_deleted_by'
+                    and contype = 'c' and pg_get_constraintdef(oid) like '%removed_by_admin%')
+     or (select count(*) from pg_trigger where tgrelid = 'app.channel_comments'::regclass and not tgisinternal
+         and tgname in ('channel_comments_no_delete', 'channel_comments_no_truncate', 'channel_comments_guard_update',
+                        'channel_comments_require_revision', 'channel_comments_require_admin_revision')) <> 5 then
+    raise exception 'Stopped: the checks and guards of app.reports and app.channel_comments are not as expected (nothing was kept)';
+  end if;
+  if not has_column_privilege('bedo_runtime', 'app.channel_comments', 'removed_by_admin', 'update')
+     or has_column_privilege('bedo_runtime', 'app.channel_comments', 'author_id', 'update')
+     or has_table_privilege('bedo_runtime', 'app.channel_comments', 'delete')
+     or not has_table_privilege('bedo_runtime', 'app.reports', 'insert')
+     or has_column_privilege('bedo_runtime', 'app.reports', 'comment_id', 'update')
+     or has_table_privilege('bedo_runtime', 'app.reports', 'delete') then
+    raise exception 'Stopped: bedo_runtime privileges on app.reports and app.channel_comments are not as expected (nothing was kept)';
+  end if;
   insert into app_meta.schema_migrations (version, name, checksum) values
     ('20261006120000', 'd35_admin_password_owner_sql',
      'ce35f75dc26b4277f010930fb95a29994ff2a5bc2ccaa91970c3e6349bdb7961'),
@@ -1627,13 +1744,15 @@ begin
     ('20261115120000', 'channel_comments',
      '6bc0abf8a4d0cbc8749e5c6e522fd67d93ed5c3b5aa2e90bb451e1cd79083eb2'),
     ('20261115130000', 'group_topics',
-     '3f164c5ba203231b07458266501618f82f92bec63d5519b1474cbbce022ff9ce');
+     '3f164c5ba203231b07458266501618f82f92bec63d5519b1474cbbce022ff9ce'),
+    ('20261212120000', 'comment_reports',
+     '0f0c0c806d40bd61b75902914a7934b43c03b06018860496357224cf25839e4a');
 end
 $verify$;
 
 -- The result: every line should say "ok".
 select 'migrations recorded' as check_name,
-       case when (select count(*) from app_meta.schema_migrations) = 24 then 'ok' else 'NOT OK' end as result
+       case when (select count(*) from app_meta.schema_migrations) = 25 then 'ok' else 'NOT OK' end as result
 union all
 select 'bedo_api limits',
        case when (select setconfig from pg_db_role_setting s join pg_roles r on r.oid = s.setrole

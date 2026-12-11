@@ -189,6 +189,29 @@ export const adminReportSchema = z.object({
       sentAt: timestamp,
     })
     .nullable(),
+  /**
+   * D-65: the reported comment on a channel post (chat is the channel), as it was reported and as it is now, with the
+   * post it is under. Null for reports about a user or a message. The decision message_removed removes the comment.
+   */
+  comment: z
+    .object({
+      id: z.string(),
+      reportedText: z.string().nullable(),
+      /** Null once deleted or removed. */
+      currentText: z.string().nullable(),
+      deleted: z.boolean(),
+      removedByAdmin: z.boolean(),
+      writtenAt: timestamp,
+      post: z.object({
+        id: z.string(),
+        /** The post's text now (null when it has none or was deleted). */
+        text: z.string().nullable(),
+        kind: z.string(),
+        deleted: z.boolean(),
+        sentAt: timestamp,
+      }),
+    })
+    .nullable(),
   decision: z.object({ decision: z.enum(REPORT_DECISIONS), note: z.string().nullable(), admin: z.string(), decidedAt: timestamp }).nullable(),
   /** Other reports about the same user. */
   otherReports: z.number().int(),
