@@ -1,0 +1,7 @@
+# Bedo Family is a private app: search engines may show the sign-in, privacy and support pages, nothing else.
+User-agent: *
+Allow: /$
+Allow: /login
+Allow: /privacy
+Allow: /support
+Disallow: /

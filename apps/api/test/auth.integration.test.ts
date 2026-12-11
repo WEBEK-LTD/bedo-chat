@@ -224,6 +224,12 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
       expect((await app.inject({ method: 'GET', url: '/v1/me', headers: authed('not-a-token') })).statusCode).toBe(401);
     });
 
+    /** As if a minute had passed since the last rotation (its retired token and the session move back together). */
+    const backdate = async (userId: string) => {
+      await query(ctx.ownerUrl, "update app.sessions set last_used_at = last_used_at - interval '1 minute' where user_id = $1", [userId]);
+      await query(ctx.ownerUrl, "update app.retired_refresh_tokens set retired_at = retired_at - interval '1 minute' where session_id in (select id from app.sessions where user_id = $1)", [userId]);
+    };
+
     it('rotates the refresh token and ends the session when a used token is replayed later', async () => {
       const phone = nextPhone();
       await addToList(phone);
@@ -242,15 +248,41 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
       expect(concurrent.statusCode).toBe(200);
       expect(cookieValue(concurrent.headers['set-cookie'], REFRESH_COOKIE)).toBeNull();
 
-      // Later, the same old token means someone has a copy: the session ends for everyone.
-      await query(ctx.ownerUrl, "update app.sessions set last_used_at = now() - interval '1 minute' where user_id = $1", [first.body.user.id]);
+      // Later, while the newest token was never used, the token just before it is a device that never stored the newest
+      // one (a lost answer, an app closed by the phone): it gets a new token once instead of being signed out.
+      const later = () => backdate(first.body.user.id);
+      await later();
+      const recovered = await refresh(first.refresh);
+      expect(recovered.statusCode, JSON.stringify(recovered.json())).toBe(200);
+      const third = cookieValue(recovered.headers['set-cookie'], REFRESH_COOKIE);
+      expect(third).toBeTruthy();
+      expect(third).not.toBe(second);
+
+      // Only once: the same old token again, later, means someone has a copy, and the session ends for everyone.
+      await later();
       const replay = await refresh(first.refresh);
       expect(replay.statusCode).toBe(401);
       expect(replay.json().error.code).toBe('SESSION_INVALID');
-      expect((await refresh(second)).statusCode).toBe(401);
+      expect((await refresh(third)).statusCode).toBe(401);
       expect((await app.inject({ method: 'GET', url: '/v1/me', headers: authed(first.accessToken) })).statusCode).toBe(401);
-      const audit = await query(ctx.ownerUrl, "select 1 from audit.security_events where subject_id = $1 and event = 'refresh_reuse_detected'", [first.body.user.id]);
-      expect(audit.rowCount).toBe(1);
+      const audit = await query(ctx.ownerUrl, "select event from audit.security_events where subject_id = $1 and event like 'refresh_%' order by id", [first.body.user.id]);
+      expect(audit.rows.map((row) => row.event)).toEqual(['refresh_recovered', 'refresh_reuse_detected']);
+    });
+
+    it('still ends the session when the token a device never stored turns up (a copy of the answer)', async () => {
+      const phone = nextPhone();
+      await addToList(phone);
+      const first = await signIn(phone);
+      const refresh = (cookie: string | null) =>
+        app.inject({ method: 'POST', url: '/v1/auth/refresh', headers: { ...webCsrf, cookie: `${REFRESH_COOKIE}=${cookie}` } });
+      const lost = cookieValue((await refresh(first.refresh)).headers['set-cookie'], REFRESH_COOKIE)!;
+      await backdate(first.body.user.id);
+      const recovered = cookieValue((await refresh(first.refresh)).headers['set-cookie'], REFRESH_COOKIE)!;
+      expect(recovered).toBeTruthy();
+      // Whoever has the token the device never received is not the device: the session ends.
+      await query(ctx.ownerUrl, "update app.sessions set last_used_at = last_used_at - interval '1 minute' where user_id = $1", [first.body.user.id]);
+      expect((await refresh(lost)).json().error.code).toBe('SESSION_INVALID');
+      expect((await refresh(recovered)).json().error.code).toBe('SESSION_INVALID');
     });
 
     it('refuses refresh and logout without the CSRF header or from another origin', async () => {

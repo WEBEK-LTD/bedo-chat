@@ -53,6 +53,10 @@ describe.runIf(enabled)('one site: /, /login, /admin, /admin/login, /api (D-36)'
     const admin = await html('/admin');
     expect(admin.status).toBe(200);
     expect(admin.body).toContain('<title>Bedo Family Admin</title>');
+    // A static robots.txt: search engines see only the public pages, and crawlers never start the server.
+    const robots = await html('/robots.txt');
+    expect(robots.status).toBe(200);
+    expect(robots.body).toMatch(/^Disallow: \/$/m);
 
     const ready = await fetch(`${API_URL}/health/ready`);
     expect(ready.status).toBe(200);

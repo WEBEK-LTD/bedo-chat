@@ -11,7 +11,8 @@ import { DatabaseService } from '../database/database.service.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * Two browser tabs can refresh with the same cookie at the same moment. A rotated-out token presented
- * again within this window is treated as that race (no new token, no revocation); later, as theft.
+ * again within this window is treated as that race (no new token, no revocation). Later, the token just before the
+ * current one is a device that never stored its newest token (recovered once, see rotate()); any other, as theft.
  */
 const ROTATION_GRACE_MS = 20_000;
 
@@ -112,7 +113,13 @@ export class SessionsService {
           'app.sessions.revoke_reason',
           'app.sessions.last_used_at',
           'app.sessions.previous_refresh_hash',
+          'app.sessions.refresh_hash',
           'app.users.status',
+          // True while no rotation and no recovery happened since this token was retired: rotate() stamps the retired
+          // row and last_used_at with the same now().
+          sql<boolean>`exists (select 1 from app.retired_refresh_tokens r where r.token_hash = ${hash} and r.retired_at = app.sessions.last_used_at)`.as(
+            'untouched_since',
+          ),
         ])
         .where('app.sessions.id', '=', retired.session_id)
         .forUpdate()
@@ -121,6 +128,28 @@ export class SessionsService {
       this.assertUsable(reused);
       if (reused.previous_refresh_hash === hash && Date.now() - new Date(reused.last_used_at).getTime() <= ROTATION_GRACE_MS) {
         return { kind: 'concurrent' as const, userId: reused.user_id, sessionId: reused.id };
+      }
+      if (reused.previous_refresh_hash === hash && reused.untouched_since) {
+        // The token just before the current one, and the current one was never used: the device did not keep the
+        // token it was last given (the answer was lost on a weak connection, or the app was closed by the phone
+        // before it stored it). It gets a new one instead of being signed out, once per rotation: the token it was
+        // never given is retired, so a copy of it, or a second use of this one later, still ends the session.
+        const next = randomToken();
+        await trx.insertInto('app.retired_refresh_tokens').values({ token_hash: reused.refresh_hash, session_id: reused.id }).execute();
+        await trx
+          .updateTable('app.sessions')
+          .set({ refresh_hash: hashToken(next), previous_refresh_hash: hash, last_used_at: sql`now()`, expires_at: this.expiry(), ip: info.ip })
+          .where('id', '=', reused.id)
+          .execute();
+        await this.audit.security(trx, {
+          subjectType: 'user',
+          subjectId: reused.user_id,
+          event: 'refresh_recovered',
+          sessionId: reused.id,
+          ip: info.ip,
+          userAgent: info.userAgent,
+        });
+        return { kind: 'rotated' as const, userId: reused.user_id, sessionId: reused.id, refreshToken: next };
       }
       // A token that was already exchanged is being used again: someone has a copy. End the session.
       await this.revoke(trx, reused.id, 'refresh_reuse');
