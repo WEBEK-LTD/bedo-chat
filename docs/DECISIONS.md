@@ -146,7 +146,8 @@ Technical choices inside the approved decisions. None changes requested behaviou
 | `undici` | Override to `^7.30.1` | Several 7.x advisories before 7.30.1; reached only through the development-time API-client generator (orval) | When orval's dependencies require ≥ 7.30.1 |
 | `source-map-js` | Override to `^1.2.2` | GHSA-68fv-2mgg-jv7q (high) in 1.0.0–1.2.1; reached only through development tools (`vite > postcss`) | When the dependents require ≥ 1.2.2 |
 | `sharp` | Override to `^0.35.5` | GHSA-wq5f-xc86-pv6w (high) in < 0.35.5; reached only through Next.js's optional image optimisation, which Bedo Chat does not use (switched off in `apps/web/next.config.ts`) | When next requires ≥ 0.35.5 |
-| `minimatch` | Override to `^11.0.1` | Denial of service via globparts amplification in 7.0.0–11.0.0; reached only through `eslint` and `typescript-eslint` (development only), which accept 10.x | When eslint and typescript-eslint require ≥ 11.0.1 |
+| `minimatch` | Override to `^11.0.10`; exempt from the 14-day rule until 2026-12-15 | Denial of service advisories in 7.0.0–11.0.9 (GHSA-cf2h-pxjq-68xw high, GHSA-3924-r96c-gp9w low and others); reached only through `eslint` and `typescript-eslint` (development only), which accept 10.x. 11.0.10 was published 2026-11-30 | Exemption: 2026-12-15. Override: when eslint and typescript-eslint require ≥ 11.0.10 |
+| `cross-spawn` | Override to `^7.1.1`; exempt from the 14-day rule until 2026-12-13 | GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f (high) in 7.0.x; reached only through `eslint` (development only). 7.1.1 was published 2026-11-28 | Exemption: 2026-12-13. Override: when eslint requires ≥ 7.1.1 |
 
 2026-11-14: the release-age exemptions of 2026-10 (`next`, `@next/*`, `sharp`, `@img/*`, `source-map-js`) were removed —
 the patched versions are older than 14 days. `next` moved from 16.3.8 to 16.4.3 (fixes the critical Image Optimization
@@ -155,6 +156,8 @@ and `use cache` remote code execution advisories and a Server Actions denial of 
 `minimatch` is overridden to `^11.0.1` (moderate denial of service in 7.0.0–11.0.0, reached only through `eslint` and
 `typescript-eslint`, development only; eslint's own later releases use 11). `pnpm audit` then reports no known
 vulnerabilities.
+
+2026-12-11: `next` 16.4.3 → 16.4.6 (seven moderate advisories fixed in 16.4.5) and `ws` ≥ 8.23.0 in the browser tests (high, development only).
 
 ## Open decisions
 

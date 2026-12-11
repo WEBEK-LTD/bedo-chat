@@ -8,9 +8,14 @@ packages:
 #   install until it is explicitly reviewed and listed below
 minimumReleaseAge: 20160
 # Security exceptions to the 14-day rule. Each entry needs a reason and is removed once the
-# patched version is older than 14 days (recorded in docs/DECISIONS.md). None are needed at present: the
-# 2026-10 exceptions (next, @next/*, sharp, @img/*, source-map-js) were removed on 2026-11-14 because the
-# patched versions are now older than 14 days.
+# patched version is older than 14 days (recorded in docs/DECISIONS.md).
+# - cross-spawn: 7.1.1 fixes GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f (high) in
+#   7.0.x. Published 2026-11-28; reached only through eslint (development only). Remove after 2026-12-13.
+# - minimatch: 11.0.10 fixes GHSA-3924-r96c-gp9w (low) in 11.0.6-11.0.9. Published 2026-11-30; reached only through
+#   eslint (development only). Remove after 2026-12-15.
+minimumReleaseAgeExclude:
+  - cross-spawn
+  - minimatch
 strictDepBuilds: true
 # Every package with an install script must be listed in allowBuilds after review:
 # true = allowed to run, false = reviewed and deliberately NOT run.
@@ -30,8 +35,9 @@ allowBuilds:
 #   API-client generator: orval > @scalar/json-magic).
 # - source-map-js >=1.2.2: GHSA-68fv-2mgg-jv7q (high) in 1.0.0-1.2.1 (development only: vite > postcss).
 # - sharp >=0.35.5: GHSA-wq5f-xc86-pv6w (high) in < 0.35.5 (next's optional image optimisation).
-# - minimatch >=11.0.1: denial of service via globparts amplification in 7.0.0-11.0.0 (development only: eslint and
-#   typescript-eslint, which accept 10.x; eslint's own later releases moved to 11).
+# - minimatch >=11.0.10: denial of service advisories in 7.0.0-11.0.9 (development only: eslint and typescript-eslint,
+#   which accept 10.x; eslint's own later releases moved to 11).
+# - cross-spawn >=7.1.1: command injection and ReDoS advisories in 7.0.x (development only: eslint).
 overrides:
   fastify: ^5.12.6
   fast-uri@3: ^3.1.9
@@ -39,4 +45,5 @@ overrides:
   undici: ^7.30.1
   source-map-js: ^1.2.2
   sharp: ^0.35.5
-  minimatch: ^11.0.1
+  minimatch: ^11.0.10
+  cross-spawn: ^7.1.1
