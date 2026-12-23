@@ -417,3 +417,11 @@ Signing in needs the site (section 2) and migration `20261006180000` (section 1)
   and a `POST /api/v1/realtime/heartbeat` every 25 seconds; the Console shows no Content-Security-Policy
   errors on `/`, `/login`, `/admin` and `/admin/login`.
 - Netlify → Logs → Functions shows the API's request logs (no passwords, codes or keys).
+
+## 6. Copies on a server of your own (D-71)
+
+Supabase's free plan makes no backups. `deploy/server` puts a PostgreSQL on a cPanel/WHM server of the owner's and takes a
+complete, compared copy of the live database every night; the site keeps using Supabase and notices nothing. Installing it,
+what it touches and how to remove it: [`deploy/server/README.md`](../deploy/server/README.md). The user it reads the live
+database with is created by
+[`docs/owner-sql/new-server-read-only-user.sql`](owner-sql/new-server-read-only-user.sql) and may write nothing.

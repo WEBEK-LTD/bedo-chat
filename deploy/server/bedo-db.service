@@ -1,0 +1,30 @@
+[Unit]
+Description=Bedo Family: PostgreSQL database
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+User=bedo-db
+Group=bedo-db
+RuntimeDirectory=bedo-db
+RuntimeDirectoryMode=0750
+Environment=LD_LIBRARY_PATH=/opt/bedo-db/pgsql/lib
+ExecStart=/opt/bedo-db/pgsql/bin/postgres -c config_file=/etc/bedo-db/postgresql.conf
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+KillSignal=SIGINT
+TimeoutStartSec=300
+TimeoutStopSec=300
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+# The websites on this server come first.
+Nice=5
+CPUQuota=200%
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target
