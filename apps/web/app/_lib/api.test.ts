@@ -160,4 +160,19 @@ describe('the access token (D-68)', () => {
     await expect(session.transport('/v1/chats', {})).resolves.toMatchObject({ path: '/v1/chats' });
     session.onOtherAccount(null);
   });
+
+  it('is not used for a page that shows the account kept on this device, when the first answer is about another one (D-70)', async () => {
+    let others = 0;
+    session.onOtherAccount(() => (others += 1));
+    // The page was opened without a connection: it shows the first account and has not heard from the server yet.
+    session.shows('first');
+    user = 'second';
+    await expect(session.transport('/v1/chats/1/messages', { method: 'POST' })).rejects.toMatchObject({ code: 'NETWORK' });
+    expect(requests).toEqual([]);
+    expect(others).toBe(1);
+    // For the account it shows, the page goes on.
+    user = 'first';
+    await expect(session.transport('/v1/chats', {})).resolves.toMatchObject({ path: '/v1/chats' });
+    session.onOtherAccount(null);
+  });
 });

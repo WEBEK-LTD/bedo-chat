@@ -11,19 +11,21 @@ import { DatabaseService } from '../database/database.service.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * Browser tabs can refresh with the same cookie at the same moment. A token presented again within this window after it
- * was exchanged is treated as that race (no new token, no revocation), also when another tab has already renewed the
- * next one (D-70). Later, the token just before the current one is a device that never stored its newest token
- * (recovered, see rotate()); any other, as theft. The apps give a renewal up sooner than this (RENEWAL_LIMIT_MS in the
- * web app), so an answer that comes very late never replaces a newer token.
+ * was exchanged is treated as that race (no new token, no revocation). Later, the token just before the current one is
+ * a device that never stored its newest token (recovered, see rotate()); any other, as theft. The window is as long as
+ * a request can take on the server at most (D-70): one that a page sent before it had the next token, and that is
+ * handled late, is never taken for either of the two. The apps give a renewal up sooner (RENEWAL_LIMIT_MS in the web
+ * app), so an answer that comes very late never replaces a newer token.
  */
-const ROTATION_GRACE_MS = 20_000;
+const ROTATION_GRACE_MS = 60_000;
 /**
- * D-70: a device can miss several answers in a row, but two parties that go on using the same copied token look the
- * same: neither ever uses a newer one. So the same token is answered with a new one at most this often; only within an
- * hour of the first time there is no limit, because every device misses many answers while the server hardly answers.
+ * D-70: a device can miss several answers, but two parties that go on using the same copied token look the same: neither
+ * ever uses a newer one. So the same token is answered with a new one in at most this many different hours. How often
+ * within one hour does not count: every device misses many answers while the server hardly answers.
  */
-const MAX_RECOVERIES = 5;
-const RECOVERY_SPELL_MS = 60 * 60 * 1000;
+const MAX_RECOVERY_HOURS = 10;
+
+const justNow = (time: Date | string) => Date.now() - new Date(time).getTime() <= ROTATION_GRACE_MS;
 
 export interface NewSession {
   sessionId: string;
@@ -84,6 +86,8 @@ export class SessionsService {
           'app.sessions.expires_at',
           'app.sessions.revoked_at',
           'app.sessions.revoke_reason',
+          'app.sessions.last_used_at',
+          'app.sessions.previous_refresh_hash',
           'app.users.status',
         ])
         .where('app.sessions.refresh_hash', '=', hash)
@@ -92,6 +96,11 @@ export class SessionsService {
 
       if (current) {
         this.assertUsable(current);
+        if (current.previous_refresh_hash && justNow(current.last_used_at)) {
+          // D-70: another page of the same browser was given this token a moment ago. It is not exchanged again while a
+          // request with the one before may still be on its way: that one would then look like a stolen token.
+          return { kind: 'concurrent' as const, userId: current.user_id, sessionId: current.id };
+        }
         const next = randomToken();
         await trx
           .updateTable('app.sessions')
@@ -108,7 +117,7 @@ export class SessionsService {
         return { kind: 'rotated' as const, userId: current.user_id, sessionId: current.id, refreshToken: next };
       }
 
-      const retired = await trx.selectFrom('app.retired_refresh_tokens').select(['session_id', 'retired_at']).where('token_hash', '=', hash).executeTakeFirst();
+      const retired = await trx.selectFrom('app.retired_refresh_tokens').select('session_id').where('token_hash', '=', hash).executeTakeFirst();
       // Records of old tokens are removed after 30 days; the session itself still knows the one just before the current
       // one, so a device that missed its newest token may also come back after months.
       const sessionId = retired?.session_id ?? (await trx.selectFrom('app.sessions').select('id').where('previous_refresh_hash', '=', hash).executeTakeFirst())?.id;
@@ -135,8 +144,7 @@ export class SessionsService {
 
       this.assertUsable(reused);
       const previous = reused.previous_refresh_hash === hash;
-      const justNow = (time: Date | string) => Date.now() - new Date(time).getTime() <= ROTATION_GRACE_MS;
-      if ((retired && justNow(retired.retired_at)) || (previous && justNow(reused.last_used_at))) {
+      if (previous && justNow(reused.last_used_at)) {
         return { kind: 'concurrent' as const, userId: reused.user_id, sessionId: reused.id };
       }
       if (previous && (await this.mayRecover(trx, reused.id, hash))) {
@@ -181,12 +189,13 @@ export class SessionsService {
     });
   }
 
-  /** Whether the token just before the current one gets a new one again (MAX_RECOVERIES): each earlier time retired the token given before. */
+  /** Whether the token just before the current one gets a new one again (MAX_RECOVERY_HOURS): each earlier time retired the token given before. */
   private async mayRecover(trx: Executor, sessionId: string, tokenHash: string): Promise<boolean> {
-    const given = await trx
+    const earlier = await trx
       .selectFrom('app.retired_refresh_tokens')
-      .select((eb) => [eb.fn.countAll().as('count'), eb.fn.min('retired_at').as('first')])
+      .select(sql<string>`count(distinct date_trunc('hour', retired_at))`.as('hours'))
       .where('session_id', '=', sessionId)
+      .where('retired_at', '<', sql<Date>`date_trunc('hour', now())`)
       .where('retired_at', '>', (eb) =>
         eb.fn.coalesce(
           eb.selectFrom('app.retired_refresh_tokens as presented').select('presented.retired_at').where('presented.token_hash', '=', tokenHash),
@@ -194,7 +203,7 @@ export class SessionsService {
         ),
       )
       .executeTakeFirstOrThrow();
-    return Number(given.count) < MAX_RECOVERIES || Date.now() - new Date(given.first).getTime() <= RECOVERY_SPELL_MS;
+    return Number(earlier.hours) < MAX_RECOVERY_HOURS;
   }
 
   private assertUsable(session: {

@@ -138,16 +138,21 @@ describe.runIf(enabled)('Phase 2 security hardening (real Postgres + Redis, runt
     await addToList(phone);
     const victim = await signIn(phone);
     const t0 = victim.refresh!;
+    const later = async () => {
+      await query(ctx.ownerUrl, "update app.sessions set last_used_at = last_used_at - interval '10 minutes' where user_id = $1", [victim.body.user.id]);
+      await query(
+        ctx.ownerUrl,
+        "update app.retired_refresh_tokens set retired_at = retired_at - interval '10 minutes' where session_id in (select id from app.sessions where user_id = $1)",
+        [victim.body.user.id],
+      );
+    };
     // A thief exchanges the stolen token twice.
     const t1 = cookieValue((await refresh(t0)).headers['set-cookie'], REFRESH_COOKIE)!;
+    await later();
     const t2 = cookieValue((await refresh(t1)).headers['set-cookie'], REFRESH_COOKIE)!;
-    // Outside the 20-second grace window, the victim's browser presents its old token.
-    await query(ctx.ownerUrl, "update app.sessions set last_used_at = now() - interval '1 minute' where user_id = $1", [victim.body.user.id]);
-    await query(
-      ctx.ownerUrl,
-      "update app.retired_refresh_tokens set retired_at = retired_at - interval '1 minute' where session_id in (select id from app.sessions where user_id = $1)",
-      [victim.body.user.id],
-    );
+    expect(t2).toBeTruthy();
+    // Later, the victim's browser presents its old token.
+    await later();
     const victimAttempt = await refresh(t0);
     expect(victimAttempt.json().error.code).toBe('SESSION_INVALID');
     // The whole session is ended, so the thief's newest token stops working too.

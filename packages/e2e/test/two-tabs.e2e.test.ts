@@ -240,4 +240,26 @@ describe.runIf(enabled)('D-70 two tabs of one browser, and coming back after a l
     await expect.poll(() => stored('Now Ben%')).toEqual([{ text: 'Now Ben writes here', phone: BEN }]);
     await second.close();
   });
+
+  it('nor in the name of the next one from a page opened without a connection, which shows the account kept on this device', async () => {
+    // The browser is Ben's now. This page opens with what is kept here and has not heard from the server yet.
+    const offline = await anaContext.newPage();
+    await offline.route('**/api/**', (route) => route.abort());
+    await offline.goto(`${WEB_URL}/`);
+    await offline.getByRole('button', { name: /^Ana Lopez/ }).click();
+    await write(offline, 'Written by Ben without a connection');
+    await messages(offline).getByText(/^Not sent\./).waitFor({ timeout: 10_000 });
+    // Meanwhile he signs out in the other tab, and Ana signs in there.
+    await ana.evaluate(() => fetch('/api/v1/auth/logout', { method: 'POST', headers: { 'x-bedo-csrf': '1' } }).then((response) => response.status));
+    await fillLogin(ana, ANA);
+    await ana.getByRole('button', { name: /^Ben Carter/ }).waitFor({ timeout: 15_000 });
+    const reloaded = offline.waitForEvent('load', { timeout: 20_000 });
+    await offline.unroute('**/api/**');
+    await offline.evaluate(() => window.dispatchEvent(new Event('online')));
+    await reloaded;
+    await offline.getByRole('button', { name: /^Ben Carter/ }).waitFor({ timeout: 15_000 });
+    await offline.waitForTimeout(1_000);
+    expect(await stored('Written by Ben without%')).toEqual([]);
+    await offline.close();
+  });
 });

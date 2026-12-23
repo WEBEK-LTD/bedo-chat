@@ -226,11 +226,11 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
     });
 
     /** As if so much time had passed since the last rotation (its retired token and the session move back together). */
-    const backdate = async (userId: string, minutes = 1) => {
-      await query(ctx.ownerUrl, 'update app.sessions set last_used_at = last_used_at - make_interval(mins => $2) where user_id = $1', [userId, minutes]);
+    const backdate = async (userId: string, minutes = 2) => {
+      await query(ctx.ownerUrl, "update app.sessions set last_used_at = last_used_at - $2::float8 * interval '1 minute' where user_id = $1", [userId, minutes]);
       await query(
         ctx.ownerUrl,
-        'update app.retired_refresh_tokens set retired_at = retired_at - make_interval(mins => $2) where session_id in (select id from app.sessions where user_id = $1)',
+        "update app.retired_refresh_tokens set retired_at = retired_at - $2::float8 * interval '1 minute' where session_id in (select id from app.sessions where user_id = $1)",
         [userId, minutes],
       );
     };
@@ -275,6 +275,7 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
       expect([first.refresh, second, third]).not.toContain(fourth);
 
       // Once a newer token was used, the old one again, later, means someone has a copy, and the session ends for everyone.
+      await later();
       const used = await refresh(fourth);
       expect(used.statusCode).toBe(200);
       const fifth = cookieValue(used.headers['set-cookie'], REFRESH_COOKIE);
@@ -308,26 +309,26 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
     });
 
     it('ends the session when one token goes on being presented although every answer brought a newer one (D-70)', async () => {
-      // Two parties with the same copied token look like one device that misses its answers. Each time is 11 minutes
-      // after the last, when the access token of the time before has run out.
+      // Two parties with the same copied token look like one device that misses its answers. Each time is an hour after
+      // the last (how often within an hour makes no difference).
       const phone = nextPhone();
       await addToList(phone);
       const first = await signIn(phone);
       const answers: number[] = [];
-      for (let time = 0; time < 12; time += 1) {
+      for (let time = 0; time < 20; time += 1) {
         const answer = await renew(first.refresh);
         answers.push(answer.statusCode);
         if (answer.statusCode !== 200) break;
-        await backdate(first.body.user.id, 11);
+        await backdate(first.body.user.id, 61);
       }
-      // Exchanged once, answered again for about an hour, then over.
-      expect(answers).toEqual([200, 200, 200, 200, 200, 200, 200, 401]);
+      // Exchanged once, answered again in ten more hours, then over.
+      expect(answers).toEqual([...Array.from({ length: 11 }, () => 200), 401]);
       expect((await query(ctx.ownerUrl, 'select revoke_reason from app.sessions where user_id = $1', [first.body.user.id])).rows).toEqual([{ revoke_reason: 'refresh_reuse' }]);
     });
 
     it.each([
       ['many answers within an hour (a server that hardly answers)', 20, 2],
-      ['an answer on each of five days (an app its phone closes too early)', 6, 24 * 60],
+      ['an answer on each of ten days (an app its phone closes too early)', 11, 24 * 60],
     ])('keeps a device signed in that misses %s (D-70)', async (_, times, minutes) => {
       const phone = nextPhone();
       await addToList(phone);
@@ -343,27 +344,72 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
       // The answer that arrives at last is good, and the next one too.
       const arrived = await renew(newest);
       expect(arrived.statusCode).toBe(200);
+      expect(newCookie(arrived)).toBeTruthy();
+      await backdate(first.body.user.id, minutes);
       expect((await renew(newCookie(arrived))).statusCode).toBe(200);
     });
 
-    it('does not take a slower page for a thief when two others have renewed meanwhile (D-70)', async () => {
+    it('keeps a device signed in that was closed while the server hardly answered, and opened again the next day (D-70)', async () => {
       const phone = nextPhone();
       await addToList(phone);
       const { refresh, body } = await signIn(phone);
+      // Nine renewals within three minutes: each reaches the server, and its answer takes longer than the app waits.
+      for (let time = 0; time < 9; time += 1) {
+        expect((await renew(refresh)).statusCode).toBe(200);
+        await backdate(body.user.id, 1 / 3);
+      }
+      await backdate(body.user.id, 20 * 60);
+      const back = await renew(refresh);
+      expect(back.statusCode, back.body).toBe(200);
+      await backdate(body.user.id);
+      expect((await renew(newCookie(back))).statusCode).toBe(200);
+    });
+
+    it.each([
+      ['', false],
+      [', also after the last answer was lost', true],
+    ])('does not take a slower page for a thief when others have renewed meanwhile%s (D-70)', async (_, lostBefore) => {
+      const phone = nextPhone();
+      await addToList(phone);
+      const { refresh, body } = await signIn(phone);
+      if (lostBefore) {
+        expect((await renew(refresh)).statusCode).toBe(200);
+        await backdate(body.user.id, 8 * 60);
+      }
       // Pages 1 and 2 are opened together with the same cookie, page 1 is answered first; page 3, opened a moment
-      // later, already sends the next cookie; only then page 2's request is handled.
+      // later, already sends the next cookie, which is not exchanged again so soon; only then page 2's request is handled.
       const second = newCookie(await renew(refresh));
-      const third = newCookie(await renew(second));
-      const slower = await renew(refresh);
-      expect(slower.statusCode, slower.body).toBe(200);
-      expect(newCookie(slower)).toBeNull();
-      expect((await app.inject({ method: 'GET', url: '/v1/me', headers: authed(slower.json().accessToken) })).statusCode).toBe(200);
-      const fourth = await renew(third);
-      expect(fourth.statusCode).toBe(200);
-      // Later the same token is a copy.
+      expect(second).toBeTruthy();
+      for (const cookie of [second, refresh]) {
+        const page = await renew(cookie);
+        expect(page.statusCode, page.body).toBe(200);
+        expect(newCookie(page)).toBeNull();
+        expect((await app.inject({ method: 'GET', url: '/v1/me', headers: authed(page.json().accessToken) })).statusCode).toBe(200);
+      }
+      // The next renewal of the browser is a normal one, and after that the first token is a copy.
+      await backdate(body.user.id);
+      const third = await renew(second);
+      expect(newCookie(third)).toBeTruthy();
       await backdate(body.user.id);
       expect((await renew(refresh)).statusCode).toBe(401);
-      expect((await renew(newCookie(fourth))).statusCode).toBe(401);
+      expect((await renew(newCookie(third))).statusCode).toBe(401);
+    });
+
+    it('does not take a request for a thief\'s that the server handled late (D-70)', async () => {
+      const phone = nextPhone();
+      await addToList(phone);
+      const { refresh, body } = await signIn(phone);
+      // Two pages renew at the same moment. One request waits on the server for as long as one can.
+      const second = newCookie(await renew(refresh));
+      await backdate(body.user.id, 55 / 60);
+      const late = await renew(refresh);
+      expect(late.statusCode).toBe(200);
+      expect(newCookie(late)).toBeNull();
+      // The browser goes on with the cookie it has.
+      await backdate(body.user.id, 9);
+      const next = await renew(second);
+      expect(next.statusCode, next.body).toBe(200);
+      expect(newCookie(next)).toBeTruthy();
     });
 
     it('recovers a device that missed its newest token and comes back after months (D-49, D-70)', async () => {

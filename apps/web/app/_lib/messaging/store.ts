@@ -195,6 +195,12 @@ const cast = <T>(value: unknown) => value as T;
  */
 const overtaken = (chat: Chat, known: Chat | undefined) => known !== undefined && chat.lastSeq < known.lastSeq;
 
+/**
+ * A newest page that everything being loaded again overtook on the way (after a long absence): it ends before the
+ * messages loaded meanwhile begin, and those between would be missing.
+ */
+const outdated = (page: readonly Message[], loaded: readonly Message[]) => page.length > 0 && loaded.length > 0 && page[page.length - 1]!.seq < loaded[0]!.seq;
+
 export function presenceOf(snapshot: MessagingSnapshot, peer: Peer): Presence | null {
   return peer.id in snapshot.presence ? (snapshot.presence[peer.id] ?? null) : peer.presence;
 }
@@ -234,8 +240,11 @@ export class MessagingStore {
   private readonly delivering = new Set<string>();
   /** clientId -> when a message that a busy server could not take is sent again (performance.now()). */
   private readonly sendAgainAt = new Map<string, number>();
-  /** What is kept on this device of each waiting message (D-70), and whether a change of it is about to be kept. */
-  private kept = new Map<string, PendingMessage>();
+  /**
+   * What is kept on this device of each waiting message (D-70; null: not known, because the storage failed), and
+   * whether a change of it is about to be kept.
+   */
+  private kept = new Map<string, PendingMessage | null>();
   private keeping = false;
   /** The chat opened last, and the topic chosen in it: fetched again first when everything is. */
   private opened: { chatId: string; topic: TopicSelection | null } | null = null;
@@ -357,18 +366,24 @@ export class MessagingStore {
 
   /**
    * D-70: what this page changed about its waiting messages is kept at once, each message for itself: nothing another
-   * tab still has to send is touched, and a page closed a moment later has lost nothing.
+   * tab still has to send is touched, and a page closed a moment later has lost nothing. What the storage did not take
+   * is given to it again with the next change or heartbeat.
    */
   private keepOutbox(): void {
     this.keeping = false;
-    if (!this.userId) return;
+    const { userId } = this;
+    if (!userId) return;
     const { outbox } = this.snapshot;
     // A page that has stopped only takes away what was sent in its last moment.
     const changed = this.stopped ? [] : outbox.filter((item) => this.kept.get(item.clientId) !== item);
     const now = new Map(outbox.map((item) => [item.clientId, item]));
     const gone = [...this.kept.keys()].filter((clientId) => !now.has(clientId));
     this.kept = now;
-    if (changed.length > 0 || gone.length > 0) void savePending(this.userId, changed, gone);
+    if (changed.length === 0 && gone.length === 0) return;
+    void savePending(userId, changed, gone).then((saved) => {
+      if (saved || userId !== this.userId) return;
+      for (const clientId of [...changed.map((item) => item.clientId), ...gone]) this.kept.set(clientId, null);
+    });
   }
 
   /** Waiting messages from this device's storage that this page does not have yet, before its own newer ones. */
@@ -409,6 +424,7 @@ export class MessagingStore {
     // first heartbeat also sends what was waiting when the page was closed), and what was read meanwhile.
     this.flushOutbox();
     this.reads.retry();
+    this.keepOutbox();
     void this.takeLeftBehind();
   }
 
@@ -662,13 +678,14 @@ export class MessagingStore {
     this.opening.add(opening);
     let page: Message[];
     try {
-      page = cast<Message[]>((await listMessages(chatId, { limit: PAGE })).messages);
+      page = mergeMessages([], cast<Message[]>((await listMessages(chatId, { limit: PAGE })).messages));
     } finally {
       this.opening.delete(opening);
     }
-    const full = page.length === PAGE;
-    page = mergeIntoWindow(mergeMessages([], page), [...opening.arrived.values()], full);
     const current = this.snapshot.messages[chatId] ?? [];
+    if (outdated(page, current)) return;
+    const full = page.length === PAGE;
+    page = mergeIntoWindow(page, [...opening.arrived.values()], full);
     const newestKept = current.length > 0 ? current[current.length - 1]!.seq : null;
     const oldestNew = page[0]?.seq ?? null;
     // More new messages than one page since the kept ones: start again from the newest page, so no gap is left.
@@ -739,6 +756,8 @@ export class MessagingStore {
     const first = current[0];
     if (!first || !this.snapshot.hasOlder[chatId]) return 0;
     const page = cast<Message[]>((await listMessages(chatId, { before: first.seq, limit: PAGE })).messages);
+    // Loaded again from the newest on meanwhile (after a long absence): this page no longer joins on to them.
+    if (this.snapshot.messages[chatId]?.[0]?.id !== first.id) return 0;
     this.set({
       messages: { ...this.snapshot.messages, [chatId]: mergeMessages(this.snapshot.messages[chatId] ?? [], page) },
       hasOlder: { ...this.snapshot.hasOlder, [chatId]: page.length === PAGE },
@@ -1221,10 +1240,11 @@ export class MessagingStore {
   async openTopic(chatId: string, topic: TopicSelection): Promise<void> {
     this.opened = { chatId, topic };
     const key = topicKey(chatId, topic);
-    const page = await this.topicPage(chatId, topic);
+    const page = mergeMessages([], await this.topicPage(chatId, topic));
     const kept = this.snapshot.topicPages[key] ?? [];
+    if (outdated(page, kept)) return;
     const newestKept = kept.length > 0 ? kept[kept.length - 1]!.seq : null;
-    const oldestNew = page.length > 0 ? Math.min(...page.map((message) => message.seq)) : null;
+    const oldestNew = page[0]?.seq ?? null;
     // As for chats: more new messages than one page since the kept ones, so start again from the newest page.
     const gap = newestKept !== null && oldestNew !== null && oldestNew > newestKept + 1 && page.length === PAGE;
     const full = page.length === PAGE;
@@ -1236,6 +1256,7 @@ export class MessagingStore {
     const first = topicMessages(this.snapshot, chatId, topic)[0];
     if (!first || !this.snapshot.topicHasOlder[topicKey(chatId, topic)]) return 0;
     const page = await this.topicPage(chatId, topic, first.seq);
+    if (topicMessages(this.snapshot, chatId, topic)[0]?.id !== first.id) return 0;
     this.storeTopicPage(chatId, topic, page);
     return page.length;
   }

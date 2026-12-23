@@ -53,8 +53,8 @@ const isUserRoute = (path: string) => USER_ROUTES.some((prefix) => path === pref
 
 /**
  * D-70: a renewal without an answer after this long is given up, because every other request waits for it. Sooner than
- * the 20 seconds in which the server takes the same token again for the same device (ROTATION_GRACE_MS): an answer
- * that comes even later could put an older token in place of a newer one.
+ * the minute in which the server takes the same token again for the same device (ROTATION_GRACE_MS): an answer that
+ * comes even later could put an older token in place of a newer one.
  */
 const RENEWAL_LIMIT_MS = 15_000;
 
@@ -71,7 +71,7 @@ class Session {
   /** When the access token runs out, by the device's clock (which goes on while the phone sleeps). */
   private accessTokenEnds = 0;
   private refreshing: Promise<AuthenticatedResponse> | null = null;
-  /** The account this page works for, from its first answer on. */
+  /** The account this page works for: the one it shows, from this device's storage or from the first answer on. */
   private userId: string | null = null;
   private signedOutListener: ((reason: SignedOutReason) => void) | null = null;
   private otherAccountListener: (() => void) | null = null;
@@ -83,6 +83,11 @@ class Session {
   /** Another account has signed in on this browser, in another tab: this page still shows the one before. */
   onOtherAccount(listener: (() => void) | null): void {
     this.otherAccountListener = listener;
+  }
+
+  /** The page shows an account kept on this device, before the server has said whose session this browser has. */
+  shows(userId: string): void {
+    this.userId ??= userId;
   }
 
   setSession(response: AuthenticatedResponse): void {
