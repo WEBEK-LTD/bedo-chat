@@ -51,6 +51,19 @@ export class ReadMarker {
     return Boolean(chat?.running) && Math.max(chat?.sending ?? 0, chat?.waiting ?? 0) >= seq;
   }
 
+  /**
+   * The user marks the chat as unread, which a "read" still waiting would undo (D-70). Resolves when the one on its
+   * way was answered.
+   */
+  async forget(chatId: string): Promise<void> {
+    const chat = this.chats.get(chatId);
+    if (!chat) return;
+    chat.waiting = null;
+    await chat.running?.catch(() => undefined);
+    // Kept again when that one failed.
+    chat.waiting = null;
+  }
+
   /** The server answers again: sends the positions a failure left waiting. */
   retry(): void {
     for (const [chatId, chat] of this.chats) {

@@ -54,6 +54,16 @@ interface Waiter {
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Waits for something to happen, but no longer than `ms`. */
+async function within(ms: number, happened: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([happened, new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, ms))))]);
+  clearTimeout(timer);
+}
+
+/** The queries on a broken connection fail by themselves, and the pool throws it away when it is given back. */
+const brokenInUse = (): void => undefined;
+
 /**
  * The connections of one server function instance (D-67), as the pool Kysely takes its connections from.
  *
@@ -63,11 +73,17 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * for it while it holds the first, which would otherwise wait for itself: after `patienceMs`. When the server refuses
  * connections for a moment, opening one is tried again for a few seconds instead of failing the request. After its
  * request the instance closes what it has open (closeIdle): a paused instance would keep it for minutes.
+ *
+ * A connection that breaks while it is used fails the queries on it, and nothing else (D-70): pg also reports it as an
+ * 'error' event of the client, which ends the whole process when nobody listens, and pg.Pool listens only while the
+ * connection is idle.
  */
 export class LimitedPool {
   private inUse = 0;
   private opening = 0;
   private readonly queue: Waiter[] = [];
+  /** Told when no connection is in use any more, and no query waits for one. */
+  private readonly whenUnused = new Set<() => void>();
 
   constructor(
     private readonly pool: pg.Pool,
@@ -93,9 +109,13 @@ export class LimitedPool {
     }
     this.opening -= 1;
     const release = client.release;
+    client.on('error', brokenInUse);
     client.release = (destroy?: Error | boolean) => {
-      // Back in the pool first, so the next in line takes this one instead of opening another.
+      // Back in the pool first (it closes a broken one itself), so the next in line takes this one instead of opening
+      // another.
       release.call(client, destroy);
+      // Only now: the pool listens again.
+      client.removeListener('error', brokenInUse);
       this.leave();
     };
     return client;
@@ -105,18 +125,29 @@ export class LimitedPool {
     await this.pool.end();
   }
 
-  /** Closes the connections nobody is using and waits, at most `waitMs`, until they are gone. */
-  async closeIdle(waitMs = 500): Promise<void> {
-    const closed: Promise<unknown>[] = [];
-    while (this.pool.idleCount > 0 && !this.pool.ending) {
-      const client = await this.pool.connect();
-      closed.push(new Promise((resolve) => client.once('end', resolve)));
-      client.release(true);
-    }
-    if (closed.length === 0) return;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([Promise.all(closed), new Promise((resolve) => (timer = setTimeout(resolve, waitMs)))]);
-    clearTimeout(timer);
+  /**
+   * Closes every connection and waits until they are gone. Queries still running are waited for, at most `unusedMs`:
+   * those of a request that was answered early, because another of its queries failed. (Closing before they end would
+   * leave their connection open.) What is in use after that stays open.
+   */
+  async closeIdle(unusedMs = 2_000, goneMs = 500): Promise<void> {
+    const until = performance.now() + unusedMs;
+    do {
+      await within(until - performance.now(), this.unused());
+      const closed: Promise<unknown>[] = [];
+      while (this.pool.idleCount > 0 && !this.pool.ending) {
+        const client = await this.pool.connect();
+        closed.push(new Promise((resolve) => client.once('end', resolve)));
+        client.release(true);
+      }
+      if (closed.length > 0) await within(goneMs, Promise.all(closed));
+      // A query may have followed the one that ended.
+    } while (this.inUse > 0 && performance.now() < until);
+  }
+
+  /** Until no connection is in use and no query waits for one. */
+  private async unused(): Promise<void> {
+    if (this.inUse > 0) await new Promise<void>((resolve) => this.whenUnused.add(resolve));
   }
 
   private async open(): Promise<pg.PoolClient> {
@@ -185,6 +216,9 @@ export class LimitedPool {
   private leave(): void {
     this.inUse -= 1;
     this.next();
+    if (this.inUse > 0) return;
+    for (const tell of this.whenUnused) tell();
+    this.whenUnused.clear();
   }
 
   private next(): void {

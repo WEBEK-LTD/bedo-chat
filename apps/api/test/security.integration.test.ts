@@ -143,6 +143,11 @@ describe.runIf(enabled)('Phase 2 security hardening (real Postgres + Redis, runt
     const t2 = cookieValue((await refresh(t1)).headers['set-cookie'], REFRESH_COOKIE)!;
     // Outside the 20-second grace window, the victim's browser presents its old token.
     await query(ctx.ownerUrl, "update app.sessions set last_used_at = now() - interval '1 minute' where user_id = $1", [victim.body.user.id]);
+    await query(
+      ctx.ownerUrl,
+      "update app.retired_refresh_tokens set retired_at = retired_at - interval '1 minute' where session_id in (select id from app.sessions where user_id = $1)",
+      [victim.body.user.id],
+    );
     const victimAttempt = await refresh(t0);
     expect(victimAttempt.json().error.code).toBe('SESSION_INVALID');
     // The whole session is ended, so the thief's newest token stops working too.

@@ -33,6 +33,8 @@ describe('the access token (D-68)', () => {
   let valid = 0;
   let exchanged = 0;
   let sessionOver = false;
+  /** Whose cookie the browser has now. */
+  let user = 'first';
   let requests: Array<{ path: string; token: string | null }> = [];
   let held: Map<string, () => void>;
   let signedOut: SignedOutReason[] = [];
@@ -43,6 +45,7 @@ describe('the access token (D-68)', () => {
     valid = 0;
     exchanged = 0;
     sessionOver = false;
+    user = 'first';
     requests = [];
     held = new Map();
     signedOut = [];
@@ -56,7 +59,7 @@ describe('the access token (D-68)', () => {
         exchanged += 1;
         if (sessionOver) return refused('SESSION_INVALID');
         valid += 1;
-        return answer(200, { status: 'authenticated', accessToken: `token-${valid}`, accessTokenExpiresIn: 600, user: {} } as unknown as AuthenticatedResponse);
+        return answer(200, { status: 'authenticated', accessToken: `token-${valid}`, accessTokenExpiresIn: 600, user: { id: user } } as unknown as AuthenticatedResponse);
       }
       const token = new Headers(init.headers).get('authorization')?.replace('Bearer ', '') ?? null;
       const accepted = token === `token-${valid}`;
@@ -114,5 +117,47 @@ describe('the access token (D-68)', () => {
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { code: 'SESSION_INVALID', message: '', requestId: 'test' } }), { status: 401 }));
     await expect(session.transport('/v1/chats', {})).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     expect(signedOut).toEqual(['session_ended']);
+  });
+
+  it('gives up an exchange that is never answered, and the next request tries again (D-70)', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const working = globalThis.fetch;
+    const aborted: boolean[] = [];
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+      const index = aborted.push(false) - 1;
+      init.signal!.addEventListener('abort', () => (aborted[index] = true));
+      return new Promise(() => undefined);
+    });
+    const lost = Promise.all([expect(session.transport('/v1/chats', {})).rejects.toMatchObject({ code: 'NETWORK' }), expect(session.transport('/v1/me', {})).rejects.toMatchObject({ code: 'NETWORK' })]);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(aborted).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(1);
+    await lost;
+    // Its answer no longer counts, however late it comes: it could bring an older token than the next one.
+    expect(aborted).toEqual([true]);
+    expect(signedOut).toEqual([]);
+    vi.stubGlobal('fetch', working);
+    await expect(session.transport('/v1/chats', {})).resolves.toEqual({ path: '/v1/chats', token: 'token-1' });
+  });
+
+  it('is never used for this page when it is another account\'s: someone else signed in in another tab (D-70)', async () => {
+    let others = 0;
+    session.onOtherAccount(() => (others += 1));
+    await session.transport('/v1/chats', {});
+    // This page's session was ended by signing out in the other tab, and the browser's cookie is the new account's.
+    user = 'second';
+    valid += 1;
+    requests = [];
+    await expect(session.transport('/v1/chats/1/messages', { method: 'POST' })).rejects.toMatchObject({ code: 'NETWORK' });
+    expect(requests).toEqual([{ path: '/v1/chats/1/messages', token: 'token-1' }]);
+    expect(others).toBe(1);
+    expect(signedOut).toEqual([]);
+    minutes(30);
+    await expect(session.transport('/v1/chats', {})).rejects.toMatchObject({ code: 'NETWORK' });
+    expect(requests).toHaveLength(1);
+    // After signing in here, the page is the new account's.
+    session.clear();
+    await expect(session.transport('/v1/chats', {})).resolves.toMatchObject({ path: '/v1/chats' });
+    session.onOtherAccount(null);
   });
 });

@@ -15,14 +15,19 @@ class FakePool {
   refusals: Error[] = [];
   openMs = 0;
 
+  /** The pool's own listener: like pg.Pool, only while the connection is not in use. */
+  readonly listener = () => undefined;
+
   get idleCount(): number {
     return this.idle.length;
   }
 
   async connect(): Promise<pg.PoolClient> {
     const client = this.idle.pop() ?? (await this.open());
+    client.removeListener('error', this.listener);
     return Object.assign(client, {
       release: (destroy?: Error | boolean) => {
+        client.on('error', this.listener);
         if (!destroy) {
           this.idle.push(client);
           return;
@@ -167,11 +172,47 @@ describe('the connections of one server instance (D-67)', () => {
     (await pool.connect()).release();
   });
 
-  it('closes what is not in use', async () => {
+  it('survives a connection that breaks while it is used (D-70)', async () => {
+    const { fake, pool } = limited();
+    const client = await pool.connect();
+    // pg reports it as an event; one that nobody listens to ends the process.
+    expect(() => client.emit('error', new Error('Connection terminated unexpectedly'))).not.toThrow();
+    client.release(new Error('Connection terminated unexpectedly'));
+    // Given back, the pool listens, and only the pool: used a hundred times, a connection has no hundred listeners.
+    expect(client.listeners('error')).toEqual([fake.listener]);
+    for (let index = 0; index < 100; index += 1) (await pool.connect()).release();
+    expect(fake.idle[0]!.listeners('error')).toEqual([fake.listener]);
+    expect(fake.opened).toBe(2);
+  });
+
+  it('waits for queries that still run after the answer, then leaves nothing open (D-70)', async () => {
+    const { fake, pool, query } = limited();
+    // One of several queries failed, which answered the request; the others are still running or waiting their turn.
+    const left = [query(15), query(15), query(15)];
+    const started = performance.now();
+    await done(pool.closeIdle());
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(fake.opened).toBe(1);
+    expect(fake.closed).toBe(1);
+    await Promise.all(left);
+    // One that starts another when it ends, while the connection is being closed.
+    const chain = (async () => {
+      await query(10);
+      await pause(0);
+      await query(10);
+    })();
+    await done(pool.closeIdle());
+    await done(chain);
+    expect(fake.closed).toBe(fake.opened);
+  });
+
+  it('closes what is not in use, however long the rest takes', async () => {
     const { fake, pool, query } = limited({ usual: () => 3 });
     await done(Promise.all([query(3), query(3), query(3)]));
     const inUse = await pool.connect();
+    const started = performance.now();
     await done(pool.closeIdle());
+    expect(performance.now() - started).toBeLessThan(2_100);
     expect(fake.opened).toBe(3);
     expect(fake.closed).toBe(2);
     inUse.release();

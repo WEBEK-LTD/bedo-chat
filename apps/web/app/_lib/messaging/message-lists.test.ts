@@ -1,6 +1,6 @@
-import type { Message } from '@bedo/contracts';
+import type { Chat, Message } from '@bedo/contracts';
 import { describe, expect, it } from 'vitest';
-import { mergeIntoWindow, mergeMessages, withChanged, withoutChat, withoutMessages } from './message-lists';
+import { chatsToRefetch, mergeIntoWindow, mergeMessages, withChanged, withoutChat, withoutMessages } from './message-lists';
 
 const message = (seq: number, text = `message ${seq}`) => ({ id: `id-${seq}`, chatId: 'chat', seq, text }) as Message;
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => message(from + index));
@@ -23,6 +23,26 @@ describe('the loaded messages of a chat', () => {
   it('takes everything when the chat is loaded from its first message on, or is still empty', () => {
     expect(seqs(mergeIntoWindow(range(2, 4), [message(1), message(5)], false))).toEqual([1, 2, 3, 4, 5]);
     expect(seqs(mergeIntoWindow([], [message(1)], false))).toEqual([1]);
+  });
+});
+
+describe('starting from scratch', () => {
+  const chat = (id: string, day: number, active = true) =>
+    ({ id, createdAt: `2026-01-${String(day).padStart(2, '0')}T00:00:00.000Z`, lastMessageAt: active ? `2026-12-${String(day).padStart(2, '0')}T00:00:00.000Z` : null }) as Chat;
+  const chats = Array.from({ length: 30 }, (_, index) => chat(`chat-${index + 1}`, index + 1));
+
+  it('loads the open chat and those with the latest activity again, whatever order they were kept in (D-70)', () => {
+    const loaded = Object.fromEntries(chats.map(({ id }) => [id, []]));
+    const again = chatsToRefetch(chats, loaded, 'chat-2', 20);
+    expect(again).toHaveLength(20);
+    expect(again.slice(0, 3)).toEqual(['chat-2', 'chat-30', 'chat-29']);
+    expect(again.at(-1)).toBe('chat-12');
+  });
+
+  it('leaves out chats that were not loaded or are gone, but not the open one', () => {
+    expect(chatsToRefetch(chats, { 'chat-3': [], gone: [] }, 'chat-9', 20)).toEqual(['chat-9', 'chat-3']);
+    expect(chatsToRefetch(chats, {}, 'gone', 20)).toEqual([]);
+    expect(chatsToRefetch([chat('new', 5, false), chat('old', 4)], { new: [], old: [] }, null, 20)).toEqual(['old', 'new']);
   });
 });
 

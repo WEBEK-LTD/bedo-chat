@@ -229,7 +229,7 @@ export class TopicsService {
    */
   async topicForSend(trx: Executor, access: ChatAccess, chatId: string, topicId: string | undefined, replyToId: string | undefined): Promise<string | null> {
     if (topicId === undefined && replyToId === undefined) return null;
-    if (access.type !== 'group' || !(await this.schema.available())) {
+    if (access.type !== 'group' || !(await this.schema.available(trx))) {
       if (topicId !== undefined) throw invalid();
       return null;
     }

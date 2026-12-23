@@ -84,7 +84,7 @@ export function ChatShell() {
   }
 
   return (
-    <MessagingProvider userId={me.id}>
+    <MessagingProvider key={me.id} userId={me.id}>
       <ChatArea
         myId={me.id}
         deletionRequested={me.status === 'deletion_requested'}

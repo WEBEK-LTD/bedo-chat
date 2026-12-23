@@ -107,6 +107,27 @@ describe('telling the server what was read (D-67)', () => {
     await expect(asked).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 
+  it('forgets what waits when the user marks the chat as unread, also when the last one fails only then (D-70)', async () => {
+    const { requests, send } = server();
+    const marker = new ReadMarker(send, () => 0);
+    const first = marker.mark('chat', 7);
+    void marker.mark('chat', 8).catch(() => undefined);
+    let forgotten = false;
+    const forgetting = marker.forget('chat').then(() => (forgotten = true));
+    await settled();
+    // The one on its way first: the server would otherwise take it in after "unread".
+    expect(forgotten).toBe(false);
+    requests[0]!.fail(busy());
+    await expect(first).rejects.toThrow();
+    await forgetting;
+    marker.retry();
+    expect(requests).toHaveLength(1);
+    // Read again later: the next position goes as usual.
+    void marker.mark('chat', 9, true);
+    expect(requests.map((request) => request.seq)).toEqual([7, 9]);
+    await marker.forget('a chat never read');
+  });
+
   it('sends position 0 too (an empty chat marked as unread), and nothing after signing out', async () => {
     const { requests, send } = server();
     const marker = new ReadMarker(send, () => 0);

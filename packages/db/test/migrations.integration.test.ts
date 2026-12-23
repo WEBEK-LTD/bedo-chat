@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, defaultMigrationsDir, getMigrationStatus, MigrationIntegrityError, runMigrations } from '../src/index.js';
@@ -270,6 +271,65 @@ describe('migrations against a real Postgres', () => {
         expect(errors.length).toBeGreaterThan(0);
         const again = await pool.query<{ ok: number }>('select 1 as ok');
         expect(again.rows[0]?.ok).toBe(1);
+      } finally {
+        await db.destroy();
+      }
+    });
+
+    it('fails only the work on a connection that is dropped while in use (D-70)', async () => {
+      const appName = `bedo-pool-test-${randomBytes(3).toString('hex')}`;
+      const { db, closeIdle } = createDb({ connectionString: database.url, poolMax: 2, applicationName: appName });
+      const drop = () => query(process.env.TEST_DATABASE_URL!, 'select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1', [appName]);
+      const uncaught: unknown[] = [];
+      const listeners = process.listeners('uncaughtException');
+      process.removeAllListeners('uncaughtException');
+      process.on('uncaughtException', (error) => uncaught.push(error));
+      try {
+        // Between two queries of a transaction (as while waiting for storage or WhatsApp), and during a query.
+        const between = db.transaction().execute(async (trx) => {
+          await sql`select 1`.execute(trx);
+          await drop();
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          await sql`select 1`.execute(trx);
+        });
+        await expect(between).rejects.toThrow();
+        const during = sql`select pg_sleep(5)`.execute(db);
+        during.catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await drop();
+        await expect(during).rejects.toThrow();
+        // The next ones work, on a new connection (a moment later: the server first says why, then hangs up).
+        await expect.poll(async () => (await sql<{ ok: number }>`select 1 as ok`.execute(db)).rows).toEqual([{ ok: 1 }]);
+        await closeIdle();
+        expect(uncaught).toEqual([]);
+      } finally {
+        process.removeAllListeners('uncaughtException');
+        for (const listener of listeners) process.on('uncaughtException', listener);
+        await db.destroy();
+      }
+    });
+
+    it('leaves nothing open when queries still run as the request ends (D-70)', async () => {
+      const appName = `bedo-pool-test-${randomBytes(3).toString('hex')}`;
+      const { db, closeIdle } = createDb({ connectionString: database.url, poolMax: 3, poolUsual: () => 1, applicationName: appName });
+      const open = async () => (await query<{ n: number }>(process.env.TEST_DATABASE_URL!, 'select count(*)::int as n from pg_stat_activity where application_name = $1', [appName])).rows[0]!.n;
+      try {
+        // One of three queries started side by side fails, which answers the request; the others go on.
+        const others: Promise<unknown>[] = [];
+        const request = Promise.all([
+          sql`select 1 / 0`.execute(db),
+          ...[1, 2].map(() => {
+            const other = sql`select pg_sleep(0.2)`.execute(db);
+            others.push(other);
+            return other;
+          }),
+        ]);
+        await expect(request).rejects.toThrow(/division by zero/);
+        expect(await open()).toBe(1);
+        await closeIdle();
+        await Promise.all(others);
+        // Closed already; the server forgets it a moment later (left open, it would stay for half a minute).
+        await expect.poll(open, { timeout: 2_000 }).toBe(0);
       } finally {
         await db.destroy();
       }

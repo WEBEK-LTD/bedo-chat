@@ -51,6 +51,13 @@ const API_URL = API_BASE_PATH;
 const USER_ROUTES = ['/v1/me', '/v1/chats', '/v1/messages', '/v1/users', '/v1/folders', '/v1/reports', '/v1/sync', '/v1/realtime', '/v1/files', '/v1/stickers', '/v1/gifs', '/v1/groups', '/v1/invites', '/v1/channels', '/v1/scheduled', '/v1/search', '/v1/comments'];
 const isUserRoute = (path: string) => USER_ROUTES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`) || path.startsWith(`${prefix}?`));
 
+/**
+ * D-70: a renewal without an answer after this long is given up, because every other request waits for it. Sooner than
+ * the 20 seconds in which the server takes the same token again for the same device (ROTATION_GRACE_MS): an answer
+ * that comes even later could put an older token in place of a newer one.
+ */
+const RENEWAL_LIMIT_MS = 15_000;
+
 /** Answers to a refresh that mean the session has really ended (anything else may be temporary). */
 const SESSION_OVER = new Set<string>(['UNAUTHENTICATED', 'SESSION_INVALID', 'ACCOUNT_DELETED', 'ACCOUNT_BLOCKED']);
 
@@ -64,19 +71,29 @@ class Session {
   /** When the access token runs out, by the device's clock (which goes on while the phone sleeps). */
   private accessTokenEnds = 0;
   private refreshing: Promise<AuthenticatedResponse> | null = null;
+  /** The account this page works for, from its first answer on. */
+  private userId: string | null = null;
   private signedOutListener: ((reason: SignedOutReason) => void) | null = null;
+  private otherAccountListener: (() => void) | null = null;
 
   onSignedOut(listener: ((reason: SignedOutReason) => void) | null): void {
     this.signedOutListener = listener;
   }
 
+  /** Another account has signed in on this browser, in another tab: this page still shows the one before. */
+  onOtherAccount(listener: (() => void) | null): void {
+    this.otherAccountListener = listener;
+  }
+
   setSession(response: AuthenticatedResponse): void {
+    this.userId = response.user.id;
     this.accessToken = response.accessToken;
     // A little early, so it does not run out on its way to the server.
     this.accessTokenEnds = Date.now() + response.accessTokenExpiresIn * 950;
   }
 
   clear(): void {
+    this.userId = null;
     this.accessToken = null;
   }
 
@@ -106,8 +123,14 @@ class Session {
 
   /** Exchanges the refresh cookie for a new access token. Concurrent callers share one request. */
   refresh(): Promise<AuthenticatedResponse> {
-    this.refreshing ??= refreshSession()
+    this.refreshing ??= answeredWithin(RENEWAL_LIMIT_MS, (options) => refreshSession(options))
       .then((response) => {
+        if (this.userId && this.userId !== response.user.id) {
+          // The cookie belongs to the whole browser. Nothing of this page (a message still waiting) goes on in the name
+          // of the other account (D-70).
+          this.otherAccountListener?.();
+          throw unreachable();
+        }
         this.setSession(response);
         return response;
       })
@@ -118,7 +141,7 @@ class Session {
   }
 
   private signedOut(error: ApiError): never {
-    this.accessToken = null;
+    this.clear();
     const reason: SignedOutReason =
       error.code === 'ACCOUNT_DELETED' ? 'account_deleted' : error.code === 'ACCOUNT_BLOCKED' ? 'account_blocked' : 'session_ended';
     this.signedOutListener?.(reason);

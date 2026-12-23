@@ -2,6 +2,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { REFRESH_COOKIE } from '@bedo/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizePhone } from '../src/common/phone.js';
+import { MaintenanceService } from '../src/runtime/maintenance.service.js';
 import {
   clearCooldown,
   cookieValue,
@@ -224,11 +225,18 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
       expect((await app.inject({ method: 'GET', url: '/v1/me', headers: authed('not-a-token') })).statusCode).toBe(401);
     });
 
-    /** As if a minute had passed since the last rotation (its retired token and the session move back together). */
-    const backdate = async (userId: string) => {
-      await query(ctx.ownerUrl, "update app.sessions set last_used_at = last_used_at - interval '1 minute' where user_id = $1", [userId]);
-      await query(ctx.ownerUrl, "update app.retired_refresh_tokens set retired_at = retired_at - interval '1 minute' where session_id in (select id from app.sessions where user_id = $1)", [userId]);
+    /** As if so much time had passed since the last rotation (its retired token and the session move back together). */
+    const backdate = async (userId: string, minutes = 1) => {
+      await query(ctx.ownerUrl, 'update app.sessions set last_used_at = last_used_at - make_interval(mins => $2) where user_id = $1', [userId, minutes]);
+      await query(
+        ctx.ownerUrl,
+        'update app.retired_refresh_tokens set retired_at = retired_at - make_interval(mins => $2) where session_id in (select id from app.sessions where user_id = $1)',
+        [userId, minutes],
+      );
     };
+    const renew = (cookie: string | null | undefined) =>
+      app.inject({ method: 'POST', url: '/v1/auth/refresh', headers: { ...webCsrf, cookie: `${REFRESH_COOKIE}=${cookie}` } });
+    const newCookie = (response: Awaited<ReturnType<typeof renew>>) => cookieValue(response.headers['set-cookie'], REFRESH_COOKIE);
 
     it('rotates the refresh token and ends the session when a used token is replayed later', async () => {
       const phone = nextPhone();
@@ -294,9 +302,86 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
       const recovered = cookieValue((await refresh(first.refresh)).headers['set-cookie'], REFRESH_COOKIE)!;
       expect(recovered).toBeTruthy();
       // Whoever has the token the device never received is not the device: the session ends.
-      await query(ctx.ownerUrl, "update app.sessions set last_used_at = last_used_at - interval '1 minute' where user_id = $1", [first.body.user.id]);
+      await backdate(first.body.user.id);
       expect((await refresh(lost)).json().error.code).toBe('SESSION_INVALID');
       expect((await refresh(recovered)).json().error.code).toBe('SESSION_INVALID');
+    });
+
+    it('ends the session when one token goes on being presented although every answer brought a newer one (D-70)', async () => {
+      // Two parties with the same copied token look like one device that misses its answers. Each time is 11 minutes
+      // after the last, when the access token of the time before has run out.
+      const phone = nextPhone();
+      await addToList(phone);
+      const first = await signIn(phone);
+      const answers: number[] = [];
+      for (let time = 0; time < 12; time += 1) {
+        const answer = await renew(first.refresh);
+        answers.push(answer.statusCode);
+        if (answer.statusCode !== 200) break;
+        await backdate(first.body.user.id, 11);
+      }
+      // Exchanged once, answered again for about an hour, then over.
+      expect(answers).toEqual([200, 200, 200, 200, 200, 200, 200, 401]);
+      expect((await query(ctx.ownerUrl, 'select revoke_reason from app.sessions where user_id = $1', [first.body.user.id])).rows).toEqual([{ revoke_reason: 'refresh_reuse' }]);
+    });
+
+    it.each([
+      ['many answers within an hour (a server that hardly answers)', 20, 2],
+      ['an answer on each of five days (an app its phone closes too early)', 6, 24 * 60],
+    ])('keeps a device signed in that misses %s (D-70)', async (_, times, minutes) => {
+      const phone = nextPhone();
+      await addToList(phone);
+      const first = await signIn(phone);
+      let newest: string | null = null;
+      for (let time = 0; time < times; time += 1) {
+        const answer = await renew(first.refresh);
+        expect(answer.statusCode, `time ${time + 1}`).toBe(200);
+        newest = newCookie(answer);
+        expect(newest).toBeTruthy();
+        await backdate(first.body.user.id, minutes);
+      }
+      // The answer that arrives at last is good, and the next one too.
+      const arrived = await renew(newest);
+      expect(arrived.statusCode).toBe(200);
+      expect((await renew(newCookie(arrived))).statusCode).toBe(200);
+    });
+
+    it('does not take a slower page for a thief when two others have renewed meanwhile (D-70)', async () => {
+      const phone = nextPhone();
+      await addToList(phone);
+      const { refresh, body } = await signIn(phone);
+      // Pages 1 and 2 are opened together with the same cookie, page 1 is answered first; page 3, opened a moment
+      // later, already sends the next cookie; only then page 2's request is handled.
+      const second = newCookie(await renew(refresh));
+      const third = newCookie(await renew(second));
+      const slower = await renew(refresh);
+      expect(slower.statusCode, slower.body).toBe(200);
+      expect(newCookie(slower)).toBeNull();
+      expect((await app.inject({ method: 'GET', url: '/v1/me', headers: authed(slower.json().accessToken) })).statusCode).toBe(200);
+      const fourth = await renew(third);
+      expect(fourth.statusCode).toBe(200);
+      // Later the same token is a copy.
+      await backdate(body.user.id);
+      expect((await renew(refresh)).statusCode).toBe(401);
+      expect((await renew(newCookie(fourth))).statusCode).toBe(401);
+    });
+
+    it('recovers a device that missed its newest token and comes back after months (D-49, D-70)', async () => {
+      const phone = nextPhone();
+      await addToList(phone);
+      const { refresh, body } = await signIn(phone);
+      await renew(refresh);
+      await backdate(body.user.id, 100 * 24 * 60);
+      // The records of old tokens are removed after 30 days.
+      await app.get(MaintenanceService).pruneRetiredRefreshTokens();
+      const records = () => query(ctx.ownerUrl, 'select 1 from app.retired_refresh_tokens where session_id in (select id from app.sessions where user_id = $1)', [body.user.id]);
+      expect((await records()).rowCount).toBe(0);
+      const recovered = await renew(refresh);
+      expect(recovered.statusCode, recovered.body).toBe(200);
+      expect(newCookie(recovered)).toBeTruthy();
+      expect((await renew(newCookie(recovered))).statusCode).toBe(200);
+      // An unknown token is still nobody's.
+      expect((await renew('x'.repeat(43))).json().error.code).toBe('SESSION_INVALID');
     });
 
     it('refuses refresh and logout without the CSRF header or from another origin', async () => {

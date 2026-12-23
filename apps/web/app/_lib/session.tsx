@@ -4,7 +4,7 @@ import { logout as apiLogout } from '@bedo/api-client';
 import type { AuthenticatedResponse, Me } from '@bedo/contracts';
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ApiError, session, type SignedOutReason } from './api';
-import { clearCache, loadAccount, saveAccount } from './messaging/cache';
+import { clearCache, closeCache, loadAccount, saveAccount } from './messaging/cache';
 import { unsubscribeThisBrowser } from './push';
 
 type SessionState =
@@ -60,6 +60,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       keepReason(final);
       setState({ status: 'signedOut', reason: final });
     });
+    // D-70: another account signed in on this browser in another tab. This page starts again as that one's.
+    session.onOtherAccount(() => {
+      closeCache();
+      window.location.reload();
+    });
     let cancelled = false;
     let settled = false;
     // Phase 14.4: the account saved on this browser opens the app at once (chats and messages come from the local
@@ -95,6 +100,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       session.onSignedOut(null);
+      session.onOtherAccount(null);
     };
   }, []);
 

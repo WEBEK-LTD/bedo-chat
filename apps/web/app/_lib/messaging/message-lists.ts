@@ -1,4 +1,4 @@
-import type { Message } from '@bedo/contracts';
+import type { Chat, Message } from '@bedo/contracts';
 
 /** Two lists of messages as one, oldest first; where both have a message, the one from `incoming` counts. */
 export function mergeMessages(current: readonly Message[], incoming: readonly Message[]): Message[] {
@@ -17,6 +17,19 @@ export function mergeMessages(current: readonly Message[], incoming: readonly Me
 export function mergeIntoWindow(loaded: readonly Message[], incoming: readonly Message[], hasOlder: boolean): Message[] {
   const first = loaded[0]?.seq;
   return mergeMessages(loaded, hasOlder && first !== undefined ? incoming.filter((message) => message.seq >= first) : incoming);
+}
+
+/**
+ * The chats whose messages are fetched again when a device starts from scratch (the others load when they are opened):
+ * the one on screen always (D-70: otherwise it would stand there empty), then the loaded ones with the latest activity.
+ */
+export function chatsToRefetch(chats: readonly Chat[], loaded: Readonly<Record<string, unknown>>, opened: string | null, limit: number): string[] {
+  const activity = (chat: Chat) => chat.lastMessageAt ?? chat.createdAt;
+  return chats
+    .filter((chat) => chat.id === opened || chat.id in loaded)
+    .sort((a, b) => Number(b.id === opened) - Number(a.id === opened) || activity(b).localeCompare(activity(a)))
+    .slice(0, limit)
+    .map((chat) => chat.id);
 }
 
 /** D-63: topic pages without the pages of one chat. */

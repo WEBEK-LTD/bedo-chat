@@ -39,6 +39,7 @@ export interface CachedState {
   /** The newest messages of each chat (at most 50 each). */
   messages: Record<string, Message[]>;
   folders: Folder[];
+  /** Where waiting messages were kept before D-70 (now under keys of their own: loadPending). Always written, empty. */
   outbox: PendingMessage[];
 }
 
@@ -47,6 +48,16 @@ const STORE = 'state';
 const KEY = 'current';
 /** Phase 14.4: the signed-in account, so the app opens straight away on the next visit. */
 const ACCOUNT_KEY = 'account';
+/**
+ * D-70: each message waiting to be sent has a key of its own. Every tab saves its whole state under one key, and what
+ * one tab knows would replace what another one still has to send.
+ */
+const PENDING_KEY = 'pending:';
+const pendingKeys = () => IDBKeyRange.bound(PENDING_KEY, `${PENDING_KEY}\uffff`);
+interface KeptMessage {
+  userId: string;
+  item: PendingMessage;
+}
 /** Messages kept per chat in the cache. */
 export const CACHED_MESSAGES_PER_CHAT = 50;
 
@@ -93,12 +104,48 @@ export async function loadCache(userId: string): Promise<CachedState | null> {
   const state = await run<CachedState>('readonly', (store) => store.get(KEY) as IDBRequest<CachedState>);
   if (!state) return null;
   if (state.userId !== userId || state.format !== CACHE_FORMAT) {
-    await clearCache();
-    // The cache now belongs to the account that is signing in.
-    closed = false;
+    // What the page of the account before is still writing no longer counts.
+    generation += 1;
+    await run('readwrite', (store) => store.delete(KEY));
+    await clearMediaCache();
     return null;
   }
   return state;
+}
+
+/** Waiting messages are saved one after the other, so one that was sent is not written again by an earlier save. */
+let writes: Promise<unknown> = Promise.resolve();
+
+/** This account's messages waiting to be sent, from every tab, oldest first. Another account's are erased. */
+export async function loadPending(userId: string): Promise<PendingMessage[]> {
+  await writes;
+  const kept = (await run<KeptMessage[]>('readonly', (store) => store.getAll(pendingKeys()) as IDBRequest<KeptMessage[]>)) ?? [];
+  const others = kept.filter((entry) => entry.userId !== userId).map((entry) => entry.item.clientId);
+  if (others.length > 0) await writePending(userId, [], others);
+  return kept
+    .filter((entry) => entry.userId === userId)
+    .map((entry) => entry.item)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Keeps waiting messages (new or changed) and forgets those sent or discarded. */
+export function savePending(userId: string, changed: readonly PendingMessage[], gone: readonly string[]): Promise<void> {
+  if (closed) return Promise.resolve();
+  return writePending(userId, changed, gone);
+}
+
+function writePending(userId: string, changed: readonly PendingMessage[], gone: readonly string[]): Promise<void> {
+  const started = generation;
+  const write = writes.then(() =>
+    run<number>('readwrite', (store) => {
+      if (started !== generation || closed) return store.count();
+      for (const clientId of gone) store.delete(PENDING_KEY + clientId);
+      for (const item of changed) store.put({ userId, item } satisfies KeptMessage, PENDING_KEY + item.clientId);
+      return store.count();
+    }),
+  );
+  writes = write;
+  return write.then(() => undefined);
 }
 
 export async function saveCache(state: CachedState): Promise<void> {
@@ -112,11 +159,15 @@ export async function saveCache(state: CachedState): Promise<void> {
   await run<unknown>('readwrite', (store) => (started === generation && !closed ? store.put(trimmed, KEY) : store.count()) as IDBRequest<unknown>);
 }
 
-export async function clearCache(): Promise<void> {
+/** This page writes nothing more: the browser has gone on to another account, in another tab (D-70). */
+export function closeCache(): void {
   generation += 1;
   closed = true;
-  await run('readwrite', (store) => store.delete(KEY));
-  await run('readwrite', (store) => store.delete(ACCOUNT_KEY));
+}
+
+export async function clearCache(): Promise<void> {
+  closeCache();
+  await run('readwrite', (store) => store.clear());
   await clearMediaCache();
 }
 

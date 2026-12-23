@@ -101,6 +101,12 @@ describe.runIf(enabled)('database connections of the server functions (D-67)', (
       expect(answer.status, path).toBe(200);
       await expect.poll(open, { timeout: 5_000 }).toBe(0);
     }
+    // A reply in a group, from an instance that has done nothing yet: what it looks up while sending needs no second
+    // connection (D-70).
+    const group = (await call(1, 'POST', '/v1/groups', { body: { title: 'Class', memberIds: [ben.id] }, token: ana.token })).body as { id: string };
+    const first = (await call(1, 'POST', `/v1/chats/${group.id}/messages`, { body: { clientId: crypto.randomUUID(), text: 'Any questions?' }, token: ana.token })).body as { id: string };
+    const reply = await call(INSTANCES - 1, 'POST', `/v1/chats/${group.id}/messages`, { body: { clientId: crypto.randomUUID(), text: 'One', replyToId: first.id }, token: ben.token });
+    expect(reply).toMatchObject({ status: 200, body: { text: 'One' } });
   });
 
   it('answers all requests of a burst with fewer connections than instances', async () => {
