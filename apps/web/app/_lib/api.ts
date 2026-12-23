@@ -15,6 +15,33 @@ export class ApiError extends Error {
   }
 }
 
+/** A failure that may be gone in a moment: no connection, too many requests at once, or a busy or restarting server. */
+export function isTemporary(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === 'NETWORK' || error.status === 429 || error.status >= 500);
+}
+
+const unreachable = () => new ApiError(0, 'NETWORK', 'Cannot reach Bedo Family. Check your connection.');
+
+/**
+ * A request that others wait for (D-67). Without an answer in time it is given up and counts as a lost connection, so
+ * one request that never ends (a phone that changed networks) does not hold up those after it.
+ */
+export async function answeredWithin<T>(ms: number, request: (options: { signal: AbortSignal }) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(unreachable());
+      controller.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([request({ signal: controller.signal }), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export type SignedOutReason = 'signed_out' | 'account_deleted' | 'account_blocked' | 'session_ended';
 
 /** D-36: the API is served by this same site at /api (https://bedochat.com/api). */
@@ -59,10 +86,15 @@ class Session {
     try {
       response = await fetch(`${API_URL}${path}`, { ...init, headers, credentials: 'include', cache: 'no-store' });
     } catch {
-      throw new ApiError(0, 'NETWORK', 'Cannot reach Bedo Family. Check your connection.');
+      throw unreachable();
     }
     if (response.ok) {
-      return (await response.json()) as T;
+      try {
+        return (await response.json()) as T;
+      } catch {
+        // The connection was lost in the middle of the answer (or something else on the way answered instead).
+        throw unreachable();
+      }
     }
     const error = ((await response.json().catch(() => null)) as ErrorEnvelope | null)?.error;
     throw new ApiError(response.status, error?.code ?? 'INTERNAL', error?.message ?? 'Request failed', error?.retryAfterSeconds, error?.fields);

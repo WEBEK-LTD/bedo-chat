@@ -390,7 +390,7 @@ export function PendingItem({ item, onRetry, onDiscard }: { item: PendingMessage
         </p>
         {item.status === 'failed' ? (
           <div className="mt-1 flex flex-wrap items-center justify-end gap-2 text-xs">
-            <span className="text-danger">{item.error ?? 'Not sent. Will retry when you are back online.'}</span>
+            <span className="text-danger">{item.error ?? (item.waitsFor === 'server' ? 'Not sent yet. Trying again soon.' : 'Not sent. Will retry when you are back online.')}</span>
             <button type="button" onClick={onRetry} className="flex items-center gap-1 text-accent">
               <Icon name="refresh" size={14} />
               Retry

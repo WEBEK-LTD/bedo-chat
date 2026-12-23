@@ -65,9 +65,11 @@ import {
   type SyncResponse,
   type UserPermissions,
 } from '@bedo/contracts';
-import { ApiError, errorMessage } from '../api';
+import { answeredWithin, ApiError, errorMessage } from '../api';
 import { type CachedState, clearCache, loadCache, type PendingMessage, saveCache } from './cache';
 import { type PreparedFile, uploadWithProgress } from './media';
+import { mergeIntoWindow, mergeMessages, withChanged, withoutChat, withoutMessages } from './message-lists';
+import { ReadMarker } from './read-marker';
 import { type ConnectionState, RealtimeClient } from './realtime';
 
 /** A file being uploaded and sent (Phase 4). Kept in memory only: a page reload drops it. */
@@ -170,25 +172,24 @@ const TYPING_SEND_MS = 3_000;
 const POLL_MS = 20_000;
 /** After a reconnect or re-fetch, only the most recently active chats get their newest page again. */
 const REFETCH_CHATS = 20;
+/** D-67: "received" waits this long where it may turn out not to be needed (see acknowledge). */
+const DELIVERED_WAIT_MS = 1_200;
+/** In groups and channels it also waits up to this much longer, so the devices of a large group do not all send at once. */
+const DELIVERED_SPREAD_MS = 3_000;
+/** D-67: a message the server could not take (busy, restarting) is tried this often by itself, a little later each time. */
+const MAX_SEND_TRIES = 5;
+const SEND_AGAIN_MS = 2_000;
+
+/** A message or a "read" the server has not answered after this long is given up and sent again later: others wait for it. */
+const ANSWER_LIMIT_MS = 20_000;
 
 const cast = <T>(value: unknown) => value as T;
 
-function mergeMessages(current: readonly Message[], incoming: readonly Message[]): Message[] {
-  if (incoming.length === 0) return [...current];
-  const byId = new Map(current.map((message) => [message.id, message]));
-  for (const message of incoming) byId.set(message.id, message);
-  return [...byId.values()].sort((a, b) => a.seq - b.seq);
-}
-
-/** D-63: topic pages without the pages of one chat. */
-function withoutChat(pages: Record<string, Message[]>, chatId: string): Record<string, Message[]> {
-  return Object.fromEntries(Object.entries(pages).filter(([key]) => !key.startsWith(`${chatId}:`)));
-}
-
-/** D-63: topic pages of one chat without some messages (hidden for the signed-in user). */
-function withoutMessages(pages: Record<string, Message[]>, chatId: string, ids: ReadonlySet<string>): Record<string, Message[]> {
-  return Object.fromEntries(Object.entries(pages).map(([key, list]) => [key, key.startsWith(`${chatId}:`) ? list.filter((message) => !ids.has(message.id)) : list]));
-}
+/**
+ * An answer that a newer one overtook on the way: a chat's last number only ever goes up, so a smaller one is from
+ * before a message this device already knows (the list would show the message before it again).
+ */
+const overtaken = (chat: Chat, known: Chat | undefined) => known !== undefined && chat.lastSeq < known.lastSeq;
 
 export function presenceOf(snapshot: MessagingSnapshot, peer: Peer): Presence | null {
   return peer.id in snapshot.presence ? (snapshot.presence[peer.id] ?? null) : peer.presence;
@@ -225,6 +226,17 @@ export class MessagingStore {
   private run = 0;
   private readonly lastTypingSent = new Map<string, number>();
   private readonly sending = new Set<string>();
+  /** Chats whose queued messages are being sent, one after the other. */
+  private readonly delivering = new Set<string>();
+  /** clientId -> when a message that a busy server could not take is sent again (performance.now()). */
+  private readonly sendAgainAt = new Map<string, number>();
+  /** Chats whose newest page is on its way, with the messages that arrived meanwhile. */
+  private readonly opening = new Set<{ chatId: string; arrived: Map<string, Message> }>();
+  private readonly reads = new ReadMarker(async (chatId, seq) =>
+    this.upsertChat(cast<Chat>(await answeredWithin(ANSWER_LIMIT_MS, (options) => markChatRead(chatId, { seq }, options)))),
+  );
+  /** Chats with "received" about to be sent, and up to which message. */
+  private readonly acknowledging = new Map<string, { seq: number }>();
   /** Files of uploads in progress (and their upload slot once given), for retries. */
   private readonly uploadJobs = new Map<string, { file: PreparedFile; fileId: string | null; uploaded: boolean; controller: AbortController }>();
   private stickerPacks: Promise<StickerPack[]> | null = null;
@@ -304,6 +316,7 @@ export class MessagingStore {
   /** Signing out: forget everything, including the local cache. */
   async wipe(): Promise<void> {
     this.stop();
+    this.reads.clear();
     this.snapshot = EMPTY;
     this.seq = 0;
     this.initialized = false;
@@ -339,8 +352,9 @@ export class MessagingStore {
       await this.httpSync();
     }
     // A heartbeat means the server is reachable: messages kept because the device was offline are sent now (the
-    // first heartbeat also sends what was waiting when the page was closed).
+    // first heartbeat also sends what was waiting when the page was closed), and what was read meanwhile.
     this.flushOutbox();
+    this.reads.retry();
   }
 
   // ------------------------------------------------------------------------------ sync
@@ -436,21 +450,18 @@ export class MessagingStore {
     }
     if (result.seq < this.seq && result.updates.length === 0) return false;
     const chats = { ...this.snapshot.chats };
-    for (const chat of result.chats) chats[chat.id] = chat;
     const presence = { ...this.snapshot.presence };
-    for (const chat of result.chats) if (chat.peer) delete presence[chat.peer.id];
-    const messages = { ...this.snapshot.messages };
+    for (const chat of result.chats) {
+      if (overtaken(chat, chats[chat.id])) continue;
+      chats[chat.id] = chat;
+      if (chat.peer) delete presence[chat.peer.id];
+    }
+    const placed = this.withMessages(result.messages);
+    const messages = placed.messages;
+    let topicPages = placed.topicPages;
     const pins = { ...this.snapshot.pins };
-    let topicPages = this.snapshot.topicPages;
     const topicsChanged = new Set<string>();
     const byId = new Map(result.messages.map((message) => [message.id, message]));
-    // New and changed messages go into the chats whose messages are loaded.
-    const incoming = new Map<string, Message[]>();
-    for (const message of result.messages) {
-      if (!messages[message.chatId]) continue;
-      incoming.set(message.chatId, [...(incoming.get(message.chatId) ?? []), message]);
-    }
-    for (const [chatId, list] of incoming) messages[chatId] = mergeMessages(messages[chatId] ?? [], list);
     const deliveredUpTo = new Map<string, number>();
     let outbox = this.snapshot.outbox;
     const typing = { ...this.snapshot.typing };
@@ -512,14 +523,40 @@ export class MessagingStore {
     return result.hasMore;
   }
 
-  /** Tells the sender this device received their messages (status "delivered"). */
+  /**
+   * Tells the sender this device received their messages (status "delivered"): at once in a private chat. D-67: in the
+   * chat on screen the messages are usually marked as read in the same moment, which counts as received too, and in a
+   * group or channel only the furthest member counts; there it waits a little, once for all messages arriving
+   * meanwhile, and is left out when the chat was read by then.
+   */
   private acknowledge(chatId: string, seq: number): void {
-    void markChatDelivered(chatId, { seq }).catch(() => undefined);
+    const waiting = this.acknowledging.get(chatId);
+    if (waiting) {
+      waiting.seq = Math.max(waiting.seq, seq);
+      return;
+    }
+    const shared = this.snapshot.chats[chatId]?.type !== 'private';
+    if (!shared && this.viewingChat !== chatId) {
+      void markChatDelivered(chatId, { seq }).catch(() => undefined);
+      return;
+    }
+    const entry = { seq };
+    this.acknowledging.set(chatId, entry);
+    setTimeout(
+      () => {
+        this.acknowledging.delete(chatId);
+        const chat = this.snapshot.chats[chatId];
+        if (this.stopped || !chat || chat.readSeq >= entry.seq || this.reads.telling(chatId, entry.seq)) return;
+        void markChatDelivered(chatId, { seq: entry.seq }).catch(() => undefined);
+      },
+      DELIVERED_WAIT_MS + (shared ? Math.random() * DELIVERED_SPREAD_MS : 0),
+    );
   }
 
   // ------------------------------------------------------------------------------ chats
 
   upsertChat(chat: Chat): void {
+    if (overtaken(chat, this.snapshot.chats[chat.id])) return;
     const presence = { ...this.snapshot.presence };
     if (chat.peer) delete presence[chat.peer.id];
     this.set({ chats: { ...this.snapshot.chats, [chat.id]: chat }, presence });
@@ -536,22 +573,45 @@ export class MessagingStore {
    */
   async openChat(chatId: string): Promise<void> {
     const tasks: Array<Promise<unknown>> = [listPinnedMessages(chatId).then((result) => this.set({ pins: { ...this.snapshot.pins, [chatId]: cast<Message[]>(result.messages) } }, false))];
-    const kept = this.snapshot.messages[chatId];
-    tasks.push(
-      listMessages(chatId, { limit: PAGE }).then((result) => {
-        const page = cast<Message[]>(result.messages);
-        const current = this.snapshot.messages[chatId] ?? [];
-        const newestKept = current.length > 0 ? current[current.length - 1]!.seq : null;
-        const oldestNew = page.length > 0 ? Math.min(...page.map((message) => message.seq)) : null;
-        // More new messages than one page since the kept ones: start again from the newest page, so no gap is left.
-        const gap = newestKept !== null && oldestNew !== null && oldestNew > newestKept + 1 && page.length === PAGE;
-        this.set({
-          messages: { ...this.snapshot.messages, [chatId]: gap ? mergeMessages([], page) : mergeMessages(current, page) },
-          hasOlder: { ...this.snapshot.hasOlder, [chatId]: kept && !gap ? (this.snapshot.hasOlder[chatId] ?? page.length === PAGE) : page.length === PAGE },
-        });
-      }),
-    );
+    tasks.push(this.loadNewestPage(chatId));
     await Promise.all(tasks);
+  }
+
+  private async loadNewestPage(chatId: string): Promise<void> {
+    const kept = this.snapshot.messages[chatId];
+    // Messages that arrive while the page is on its way may be missing in it (or changed since it was read).
+    const opening = { chatId, arrived: new Map<string, Message>() };
+    this.opening.add(opening);
+    let page: Message[];
+    try {
+      page = cast<Message[]>((await listMessages(chatId, { limit: PAGE })).messages);
+    } finally {
+      this.opening.delete(opening);
+    }
+    const full = page.length === PAGE;
+    page = mergeIntoWindow(mergeMessages([], page), [...opening.arrived.values()], full);
+    const current = this.snapshot.messages[chatId] ?? [];
+    const newestKept = current.length > 0 ? current[current.length - 1]!.seq : null;
+    const oldestNew = page[0]?.seq ?? null;
+    // More new messages than one page since the kept ones: start again from the newest page, so no gap is left.
+    const gap = newestKept !== null && oldestNew !== null && oldestNew > newestKept + 1 && full;
+    this.set({
+      messages: { ...this.snapshot.messages, [chatId]: gap ? page : mergeMessages(current, page) },
+      hasOlder: { ...this.snapshot.hasOlder, [chatId]: kept && !gap ? (this.snapshot.hasOlder[chatId] ?? full) : full },
+    });
+  }
+
+  /** New and changed messages, put where they are shown: among the loaded messages of their chats and in topic pages. */
+  private withMessages(list: readonly Message[]): Pick<MessagingSnapshot, 'messages' | 'topicPages'> {
+    const messages = { ...this.snapshot.messages };
+    let { topicPages } = this.snapshot;
+    for (const chatId of new Set(list.map((message) => message.chatId))) {
+      const own = list.filter((message) => message.chatId === chatId);
+      for (const opening of this.opening) if (opening.chatId === chatId) for (const message of own) opening.arrived.set(message.id, message);
+      if (messages[chatId]) messages[chatId] = mergeIntoWindow(messages[chatId], own, this.snapshot.hasOlder[chatId] ?? false);
+      topicPages = withChanged(topicPages, chatId, own);
+    }
+    return { messages, topicPages };
   }
 
   /** Messages whose photo preview failed to load, by chat, waiting to be loaded again with fresh links. */
@@ -614,11 +674,15 @@ export class MessagingStore {
     return chat;
   }
 
-  /** Mark as read up to the newest message (P-20); also clears "marked as unread". */
-  async markRead(chatId: string): Promise<void> {
+  /**
+   * Mark as read up to the newest message (P-20); also clears "marked as unread". May be called as often as the view
+   * likes: requests go out one at a time per chat (D-67). `asked`: chosen in a menu, so it is sent even right after
+   * a failure.
+   */
+  async markRead(chatId: string, asked = false): Promise<void> {
     const chat = this.snapshot.chats[chatId];
     if (!chat || (chat.readSeq >= chat.lastSeq && !chat.markedUnread)) return;
-    this.upsertChat(cast<Chat>(await markChatRead(chatId, { seq: chat.lastSeq })));
+    await this.reads.mark(chatId, chat.lastSeq, asked);
   }
 
   async setChatState(chatId: string, state: { pinned?: boolean; archived?: boolean; unread?: boolean; mutedUntil?: string | null }): Promise<void> {
@@ -640,27 +704,54 @@ export class MessagingStore {
       error: null,
     };
     this.set({ outbox: [...this.snapshot.outbox, item] });
-    void this.deliver(item);
+    void this.deliverQueued(chatId);
   }
 
   retry(clientId: string): void {
     const item = this.snapshot.outbox.find((entry) => entry.clientId === clientId);
     if (!item) return;
-    this.updatePending(clientId, { status: 'sending', error: null });
-    void this.deliver({ ...item, status: 'sending', error: null });
+    this.sendAgainAt.delete(clientId);
+    this.updatePending(clientId, { status: 'sending', error: null, tries: 0 });
+    void this.deliverQueued(item.chatId);
   }
 
   discard(clientId: string): void {
     this.set({ outbox: this.snapshot.outbox.filter((entry) => entry.clientId !== clientId) });
   }
 
+  /** Whether a queued message still has to be sent: not refused by the server, and not on its way now. */
+  private waits(item: PendingMessage): boolean {
+    return !this.sending.has(item.clientId) && (item.status === 'sending' || item.error === null);
+  }
+
   private flushOutbox(): void {
-    for (const item of this.snapshot.outbox) {
-      if (this.sending.has(item.clientId)) continue;
-      if (item.status === 'sending' || (item.status === 'failed' && item.error === null)) {
-        this.updatePending(item.clientId, { status: 'sending', error: null });
-        void this.deliver(item);
+    for (const chatId of new Set(this.snapshot.outbox.filter((item) => this.waits(item)).map((item) => item.chatId))) void this.deliverQueued(chatId);
+  }
+
+  /**
+   * Sends a chat's queued messages one after the other, so they arrive in the order they were written (D-67: each
+   * request may reach another server instance, and a later message could overtake the one before it).
+   */
+  private async deliverQueued(chatId: string): Promise<void> {
+    if (this.delivering.has(chatId)) return;
+    this.delivering.add(chatId);
+    try {
+      for (;;) {
+        const item = this.snapshot.outbox.find((entry) => entry.chatId === chatId && this.waits(entry));
+        if (!item || this.stopped) return;
+        let waitsFor: PendingMessage['waitsFor'] = 'server';
+        if (performance.now() >= (this.sendAgainAt.get(item.clientId) ?? 0)) {
+          if (item.status !== 'sending') this.updatePending(item.clientId, { status: 'sending', error: null });
+          waitsFor = await this.deliver(item);
+        }
+        if (waitsFor) {
+          // It is sent again later, and those written after it follow it then.
+          for (const later of this.snapshot.outbox) if (later.chatId === chatId && this.waits(later)) this.updatePending(later.clientId, { status: 'failed', error: null, waitsFor });
+          return;
+        }
       }
+    } finally {
+      this.delivering.delete(chatId);
     }
   }
 
@@ -668,28 +759,43 @@ export class MessagingStore {
     this.set({ outbox: this.snapshot.outbox.map((entry) => (entry.clientId === clientId ? { ...entry, ...change } : entry)) });
   }
 
-  private async deliver(item: PendingMessage): Promise<void> {
-    if (this.sending.has(item.clientId)) return;
+  /** Sends one message. Returns what it waits for when it is sent again by itself later. */
+  private async deliver(item: PendingMessage): Promise<PendingMessage['waitsFor']> {
+    if (this.sending.has(item.clientId)) return undefined;
     this.sending.add(item.clientId);
     try {
-      const message = cast<Message>(
-        await sendMessage(item.chatId, {
-          clientId: item.clientId,
-          text: item.text,
-          ...(item.replyToId ? { replyToId: item.replyToId } : {}),
-          ...(item.topicId ? { topicId: item.topicId } : {}),
-        }),
-      );
-      const messages = this.snapshot.messages[item.chatId];
-      this.set({
-        outbox: this.snapshot.outbox.filter((entry) => entry.clientId !== item.clientId),
-        ...(messages ? { messages: { ...this.snapshot.messages, [item.chatId]: mergeMessages(messages, [message]) } } : {}),
-      });
+      const body = {
+        clientId: item.clientId,
+        text: item.text,
+        ...(item.replyToId ? { replyToId: item.replyToId } : {}),
+        ...(item.topicId ? { topicId: item.topicId } : {}),
+      };
+      const message = cast<Message>(await answeredWithin(ANSWER_LIMIT_MS, (options) => sendMessage(item.chatId, body, options)));
+      this.set({ outbox: this.snapshot.outbox.filter((entry) => entry.clientId !== item.clientId), ...this.withMessages([message]) });
       void this.refreshChat(item.chatId).catch(() => undefined);
+      return undefined;
     } catch (error) {
-      // A network failure stays queued and is retried on reconnect; a refusal is shown with its reason.
-      const network = error instanceof ApiError && error.code === 'NETWORK';
-      this.updatePending(item.clientId, { status: 'failed', error: network ? null : errorMessage(error) });
+      // A network failure stays queued and is retried on reconnect; a refusal is shown with its reason. D-67: a message
+      // that a busy or restarting server could not take is sent again by itself a few times (its client id makes that
+      // safe), soon and with every heartbeat.
+      if (error instanceof ApiError && error.code === 'NETWORK') {
+        this.updatePending(item.clientId, { status: 'failed', error: null, waitsFor: 'connection' });
+        return 'connection';
+      }
+      const tries = (item.tries ?? 0) + 1;
+      const busy = error instanceof ApiError && error.status >= 500 && error.code !== 'FEATURE_UNAVAILABLE';
+      if (!busy || tries >= MAX_SEND_TRIES) {
+        this.updatePending(item.clientId, { status: 'failed', error: errorMessage(error) });
+        return undefined;
+      }
+      const wait = SEND_AGAIN_MS * tries * (0.75 + Math.random() / 2);
+      this.updatePending(item.clientId, { status: 'failed', error: null, waitsFor: 'server', tries });
+      this.sendAgainAt.set(item.clientId, performance.now() + wait);
+      setTimeout(() => {
+        this.sendAgainAt.delete(item.clientId);
+        if (!this.stopped) void this.deliverQueued(item.chatId);
+      }, wait);
+      return 'server';
     } finally {
       this.sending.delete(item.clientId);
     }
@@ -705,9 +811,7 @@ export class MessagingStore {
   // ------------------------------------------------------------------------------ message actions
 
   private replaceMessage(message: Message): void {
-    const list = this.snapshot.messages[message.chatId];
-    if (!list) return;
-    this.set({ messages: { ...this.snapshot.messages, [message.chatId]: mergeMessages(list, [message]) } });
+    this.set(this.withMessages([message]));
   }
 
   /** A message the API returned (a poll vote, a new poll): shown at once, before sync confirms it. */
@@ -753,11 +857,7 @@ export class MessagingStore {
       messageIds,
       targets: chatIds.map((chatId) => ({ chatId, clientId: crypto.randomUUID() })),
     });
-    const messages = { ...this.snapshot.messages };
-    for (const message of cast<Message[]>(result.messages)) {
-      if (messages[message.chatId]) messages[message.chatId] = mergeMessages(messages[message.chatId] ?? [], [message]);
-    }
-    this.set({ messages });
+    this.set(this.withMessages(cast<Message[]>(result.messages)));
     await Promise.all(chatIds.map((chatId) => this.refreshChat(chatId).catch(() => undefined)));
   }
 
@@ -883,11 +983,7 @@ export class MessagingStore {
       );
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       this.uploadJobs.delete(clientId);
-      const messages = this.snapshot.messages[item.chatId];
-      this.set({
-        uploads: this.snapshot.uploads.filter((entry) => entry.clientId !== clientId),
-        ...(messages ? { messages: { ...this.snapshot.messages, [item.chatId]: mergeMessages(messages, [message]) } } : {}),
-      });
+      this.set({ uploads: this.snapshot.uploads.filter((entry) => entry.clientId !== clientId), ...this.withMessages([message]) });
       void this.refreshChat(item.chatId).catch(() => undefined);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;

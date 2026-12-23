@@ -16,8 +16,12 @@ export interface PendingMessage {
   topicId?: string | null;
   createdAt: string;
   status: 'sending' | 'failed';
-  /** Why it failed, when the server refused it (shown to the user). */
+  /** Why it failed, when the server refused it (shown to the user). Null while it is sent again by itself. */
   error: string | null;
+  /** D-67: what a message that is sent again by itself waits for: a connection, or a server that has time. */
+  waitsFor?: 'connection' | 'server';
+  /** How often a busy server could not take it so far. */
+  tries?: number;
 }
 
 /**
