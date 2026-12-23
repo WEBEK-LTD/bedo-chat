@@ -6,6 +6,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { type ApiEnv, apiEnvSchema, EnvValidationError, loadEnv } from '@bedo/config';
 import type { FastifyInstance } from 'fastify';
 import { createApp } from './app.js';
+import { visitorBehindCloudflare } from './common/cloudflare.js';
 import { DatabaseService } from './database/database.service.js';
 import { DeferredTasks } from './runtime/deferred-tasks.service.js';
 import { ScheduledService } from './messaging/scheduled.service.js';
@@ -77,11 +78,14 @@ function errorResponse(status: number, code: string, message: string): Response 
 
 let warnedNoClientIp = false;
 
-/** The client's address for this request: Netlify's header when it holds an IP address. */
+/**
+ * The client's address for this request: Netlify's header when it holds an IP address, or the visitor Cloudflare names
+ * when the connection comes from its proxy (D-69).
+ */
 export function clientIp(request: Request): string {
   const value = request.headers.get(CLIENT_IP_HEADER)?.trim();
   if (value && isIP(value)) {
-    return value;
+    return visitorBehindCloudflare(value, request.headers) ?? value;
   }
   if (!warnedNoClientIp && process.env.NODE_ENV === 'production') {
     // On Netlify the header is always there; without it every visitor would share one per-address budget.

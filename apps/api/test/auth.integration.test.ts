@@ -258,25 +258,39 @@ describe.runIf(enabled)('Phase 2 sign-in, sessions and account (real Postgres + 
       expect(third).toBeTruthy();
       expect(third).not.toBe(second);
 
-      // Only once: the same old token again, later, means someone has a copy, and the session ends for everyone.
+      // That answer is lost as well (D-68): the same token gets another new one, as long as no newer token was used.
+      await later();
+      const again = await refresh(first.refresh);
+      expect(again.statusCode).toBe(200);
+      const fourth = cookieValue(again.headers['set-cookie'], REFRESH_COOKIE);
+      expect(fourth).toBeTruthy();
+      expect([first.refresh, second, third]).not.toContain(fourth);
+
+      // Once a newer token was used, the old one again, later, means someone has a copy, and the session ends for everyone.
+      const used = await refresh(fourth);
+      expect(used.statusCode).toBe(200);
+      const fifth = cookieValue(used.headers['set-cookie'], REFRESH_COOKIE);
       await later();
       const replay = await refresh(first.refresh);
       expect(replay.statusCode).toBe(401);
       expect(replay.json().error.code).toBe('SESSION_INVALID');
-      expect((await refresh(third)).statusCode).toBe(401);
+      expect((await refresh(fifth)).statusCode).toBe(401);
       expect((await app.inject({ method: 'GET', url: '/v1/me', headers: authed(first.accessToken) })).statusCode).toBe(401);
       const audit = await query(ctx.ownerUrl, "select event from audit.security_events where subject_id = $1 and event like 'refresh_%' order by id", [first.body.user.id]);
-      expect(audit.rows.map((row) => row.event)).toEqual(['refresh_recovered', 'refresh_reuse_detected']);
+      expect(audit.rows.map((row) => row.event)).toEqual(['refresh_recovered', 'refresh_recovered', 'refresh_reuse_detected']);
     });
 
-    it('still ends the session when the token a device never stored turns up (a copy of the answer)', async () => {
+    it.each([1, 2])('still ends the session when a token a device never stored turns up (a copy of the answer), after %i lost answers', async (lostAnswers) => {
       const phone = nextPhone();
       await addToList(phone);
       const first = await signIn(phone);
       const refresh = (cookie: string | null) =>
         app.inject({ method: 'POST', url: '/v1/auth/refresh', headers: { ...webCsrf, cookie: `${REFRESH_COOKIE}=${cookie}` } });
-      const lost = cookieValue((await refresh(first.refresh)).headers['set-cookie'], REFRESH_COOKIE)!;
-      await backdate(first.body.user.id);
+      let lost = '';
+      for (let answer = 0; answer < lostAnswers; answer += 1) {
+        lost = cookieValue((await refresh(first.refresh)).headers['set-cookie'], REFRESH_COOKIE)!;
+        await backdate(first.body.user.id);
+      }
       const recovered = cookieValue((await refresh(first.refresh)).headers['set-cookie'], REFRESH_COOKIE)!;
       expect(recovered).toBeTruthy();
       // Whoever has the token the device never received is not the device: the session ends.

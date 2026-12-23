@@ -73,9 +73,8 @@ created, the Netlify site `bedochat`, and `bedochat.com` on Cloudflare pointing 
    token from the API can then listen, each on its own channel). Authentication → Sign In / Providers → turn off
    **Allow new users to sign up** (Bedo Chat never uses Supabase Auth).
 6. **Cloudflare** → `bedochat.com` → **DNS**: set both records (`bedochat.com` A and `www` CNAME) to **DNS only**
-   (click the orange cloud so it turns grey). Values unchanged. Behind Cloudflare's proxy every visitor would reach
-   the API as one of a few Cloudflare addresses and share their sign-in limits; it also injects a script the
-   site's security policy blocks. Then Netlify → Domain management → **HTTPS**: the certificate for `bedochat.com`
+   (click the orange cloud so it turns grey). Values unchanged. Cloudflare's proxy would be one more stop on the way of
+   every request, and it injects a script the site's security policy blocks. Then Netlify → Domain management → **HTTPS**: the certificate for `bedochat.com`
    is issued within minutes (*Verify DNS configuration* / *Provision certificate* if it asks).
 7. **Check**: `https://bedochat.com/api/health/ready` → `{"status":"ok", ...}` with the database `up`; then
    `https://bedochat.com/admin/login` → phone and password → set up the authenticator app → the dashboard opens.
@@ -219,7 +218,8 @@ database. If previews are wanted later, give the server variables a value for th
   every 25 seconds (online for 60 seconds each, P-18). Each heartbeat also returns the device's update position,
   so a device that missed a signal catches up within 25 seconds.
 - **Client address.** Per-address limits (one-time codes, admin passwords) count the address Netlify reports in
-  `x-nf-client-connection-ip`. Nothing may proxy in front of the site (section 3).
+  `x-nf-client-connection-ip`; when that is one of Cloudflare's own addresses, the visitor Cloudflare names (D-69).
+  Nothing else may proxy in front of the site (section 3).
 - **Cost.** Netlify bills requests and function time; every open tab sends a heartbeat every 25 seconds. Watch
   the team's usage page in the first weeks.
 
@@ -229,9 +229,10 @@ Health: `https://bedochat.com/api/health/ready` returns `{"status":"ok","checks"
 
 `bedochat.com`'s DNS is on Cloudflare; its records point at Netlify (`bedochat.com` A `75.2.60.5`, `www` CNAME
 `bedochat.netlify.app`). Both must be **DNS only** (grey cloud), not proxied: a proxied record puts Cloudflare in front
-of Netlify, so every visitor would reach the API as one of a few Cloudflare addresses and share their per-address
-limits, and Cloudflare would inject scripts the pages' security policy blocks. Netlify issues and renews the HTTPS
-certificate itself (Domain management → HTTPS). No Cloudflare Worker, Render service or Redis is used (D-36).
+of Netlify, and Cloudflare would inject scripts the pages' security policy blocks. If a record is proxied all the same,
+the API takes each visitor's address from Cloudflare (D-69, `apps/api/src/common/cloudflare.ts`); before, all visitors
+shared a few Cloudflare addresses and their sign-in limits. Netlify issues and renews the HTTPS certificate itself
+(Domain management → HTTPS). No Cloudflare Worker, Render service or Redis is used (D-36).
 
 Notes kept from earlier phases:
 - **Browsers**: the Admin Dashboard needs a browser that sends Fetch Metadata headers (Chrome, Edge,

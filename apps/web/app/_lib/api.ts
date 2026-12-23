@@ -61,6 +61,8 @@ const SESSION_OVER = new Set<string>(['UNAUTHENTICATED', 'SESSION_INVALID', 'ACC
  */
 class Session {
   private accessToken: string | null = null;
+  /** When the access token runs out, by the device's clock (which goes on while the phone sleeps). */
+  private accessTokenEnds = 0;
   private refreshing: Promise<AuthenticatedResponse> | null = null;
   private signedOutListener: ((reason: SignedOutReason) => void) | null = null;
 
@@ -70,6 +72,8 @@ class Session {
 
   setSession(response: AuthenticatedResponse): void {
     this.accessToken = response.accessToken;
+    // A little early, so it does not run out on its way to the server.
+    this.accessTokenEnds = Date.now() + response.accessTokenExpiresIn * 950;
   }
 
   clear(): void {
@@ -121,13 +125,18 @@ class Session {
     throw error;
   }
 
-  /** Signed-in requests: on an expired access token, refresh once and retry; end the session if that fails. */
+  /**
+   * Signed-in requests: an access token that has run out is exchanged first; one the server refuses is exchanged once
+   * and the request tried again. If the session is over, it ends here too.
+   */
   async transport<T>(path: string, init: RequestInit): Promise<T> {
     if (!isUserRoute(path)) {
       return this.send<T>(path, init);
     }
+    let used: string | null = null;
     try {
-      if (!this.accessToken) await this.refresh();
+      if (!this.accessToken || Date.now() >= this.accessTokenEnds) await this.refresh();
+      used = this.accessToken;
       return await this.send<T>(path, init);
     } catch (caught) {
       if (!(caught instanceof ApiError)) throw caught;
@@ -136,7 +145,10 @@ class Session {
       }
       if (caught.code !== 'UNAUTHENTICATED') throw caught;
       try {
-        await this.refresh();
+        // D-68: when several requests are refused together, the first one exchanges the token for all of them. Doing it
+        // again for the others would use up the new one at once, and a phone that then loses the answers (the app is
+        // closed) is left with a token two steps behind, which looks like a stolen one and ends the session.
+        if (this.accessToken === used) await this.refresh();
       } catch (refreshError) {
         // Only an answer that the session is over ends it. A network failure, a busy or failing server (5xx, 429) is
         // passed on and the next request tries again, so a moment without signal never signs the user out (or wipes
