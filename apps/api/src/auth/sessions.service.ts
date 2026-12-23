@@ -10,11 +10,22 @@ import { DatabaseService } from '../database/database.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
- * Two browser tabs can refresh with the same cookie at the same moment. A rotated-out token presented
- * again within this window is treated as that race (no new token, no revocation). Later, the token just before the
- * current one is a device that never stored its newest token (recovered once, see rotate()); any other, as theft.
+ * Browser tabs can refresh with the same cookie at the same moment. A token presented again within this window after it
+ * was exchanged is treated as that race (no new token, no revocation). Later, the token just before the current one is
+ * a device that never stored its newest token (recovered, see rotate()); any other, as theft. The window is as long as
+ * a request can take on the server at most (D-70): one that a page sent before it had the next token, and that is
+ * handled late, is never taken for either of the two. The apps give a renewal up sooner (RENEWAL_LIMIT_MS in the web
+ * app), so an answer that comes very late never replaces a newer token.
  */
-const ROTATION_GRACE_MS = 20_000;
+const ROTATION_GRACE_MS = 60_000;
+/**
+ * D-70: a device can miss several answers, but two parties that go on using the same copied token look the same: neither
+ * ever uses a newer one. So the same token is answered with a new one in at most this many different hours. How often
+ * within one hour does not count: every device misses many answers while the server hardly answers.
+ */
+const MAX_RECOVERY_HOURS = 10;
+
+const justNow = (time: Date | string) => Date.now() - new Date(time).getTime() <= ROTATION_GRACE_MS;
 
 export interface NewSession {
   sessionId: string;
@@ -59,8 +70,9 @@ export class SessionsService {
 
   /**
    * Rotates a refresh token (P-02). Every rotated-out token is remembered for its session; presenting one
-   * again ends the whole session (reuse detection), except the most recent one within the short grace
-   * window, which is two tabs refreshing at the same moment.
+   * again ends the whole session (reuse detection), except within the short grace window after it was rotated out,
+   * which is tabs refreshing at the same moment, and except the one just before the current one (D-64), which is a
+   * device that missed the answer.
    */
   async rotate(refreshToken: string, info: RequestInfo): Promise<RotateResult> {
     const hash = hashToken(refreshToken);
@@ -74,6 +86,8 @@ export class SessionsService {
           'app.sessions.expires_at',
           'app.sessions.revoked_at',
           'app.sessions.revoke_reason',
+          'app.sessions.last_used_at',
+          'app.sessions.previous_refresh_hash',
           'app.users.status',
         ])
         .where('app.sessions.refresh_hash', '=', hash)
@@ -82,6 +96,11 @@ export class SessionsService {
 
       if (current) {
         this.assertUsable(current);
+        if (current.previous_refresh_hash && justNow(current.last_used_at)) {
+          // D-70: another page of the same browser was given this token a moment ago. It is not exchanged again while a
+          // request with the one before may still be on its way: that one would then look like a stolen token.
+          return { kind: 'concurrent' as const, userId: current.user_id, sessionId: current.id };
+        }
         const next = randomToken();
         await trx
           .updateTable('app.sessions')
@@ -99,7 +118,10 @@ export class SessionsService {
       }
 
       const retired = await trx.selectFrom('app.retired_refresh_tokens').select('session_id').where('token_hash', '=', hash).executeTakeFirst();
-      if (!retired) {
+      // Records of old tokens are removed after 30 days; the session itself still knows the one just before the current
+      // one, so a device that missed its newest token may also come back after months.
+      const sessionId = retired?.session_id ?? (await trx.selectFrom('app.sessions').select('id').where('previous_refresh_hash', '=', hash).executeTakeFirst())?.id;
+      if (!sessionId) {
         throw new AppError(HttpStatus.UNAUTHORIZED, 'SESSION_INVALID');
       }
       const reused = await trx
@@ -115,25 +137,22 @@ export class SessionsService {
           'app.sessions.previous_refresh_hash',
           'app.sessions.refresh_hash',
           'app.users.status',
-          // True while no rotation and no recovery happened since this token was retired: rotate() stamps the retired
-          // row and last_used_at with the same now().
-          sql<boolean>`exists (select 1 from app.retired_refresh_tokens r where r.token_hash = ${hash} and r.retired_at = app.sessions.last_used_at)`.as(
-            'untouched_since',
-          ),
         ])
-        .where('app.sessions.id', '=', retired.session_id)
+        .where('app.sessions.id', '=', sessionId)
         .forUpdate()
         .executeTakeFirstOrThrow();
 
       this.assertUsable(reused);
-      if (reused.previous_refresh_hash === hash && Date.now() - new Date(reused.last_used_at).getTime() <= ROTATION_GRACE_MS) {
+      const previous = reused.previous_refresh_hash === hash;
+      if (previous && justNow(reused.last_used_at)) {
         return { kind: 'concurrent' as const, userId: reused.user_id, sessionId: reused.id };
       }
-      if (reused.previous_refresh_hash === hash && reused.untouched_since) {
-        // The token just before the current one, and the current one was never used: the device did not keep the
+      if (previous && (await this.mayRecover(trx, reused.id, hash))) {
+        // D-64: the token just before the current one, and the current one was never used: the device did not keep the
         // token it was last given (the answer was lost on a weak connection, or the app was closed by the phone
-        // before it stored it). It gets a new one instead of being signed out, once per rotation: the token it was
-        // never given is retired, so a copy of it, or a second use of this one later, still ends the session.
+        // before it stored it). It gets a new one instead of being signed out, also when that answer is lost too
+        // (D-68). The token it never got is retired: if it turns up, someone has a copy and the session ends; and once
+        // a new token is used, this one ends the session as well.
         const next = randomToken();
         await trx.insertInto('app.retired_refresh_tokens').values({ token_hash: reused.refresh_hash, session_id: reused.id }).execute();
         await trx
@@ -168,6 +187,23 @@ export class SessionsService {
       }
       return result;
     });
+  }
+
+  /** Whether the token just before the current one gets a new one again (MAX_RECOVERY_HOURS): each earlier time retired the token given before. */
+  private async mayRecover(trx: Executor, sessionId: string, tokenHash: string): Promise<boolean> {
+    const earlier = await trx
+      .selectFrom('app.retired_refresh_tokens')
+      .select(sql<string>`count(distinct date_trunc('hour', retired_at))`.as('hours'))
+      .where('session_id', '=', sessionId)
+      .where('retired_at', '<', sql<Date>`date_trunc('hour', now())`)
+      .where('retired_at', '>', (eb) =>
+        eb.fn.coalesce(
+          eb.selectFrom('app.retired_refresh_tokens as presented').select('presented.retired_at').where('presented.token_hash', '=', tokenHash),
+          sql<Date>`'-infinity'::timestamptz`,
+        ),
+      )
+      .executeTakeFirstOrThrow();
+    return Number(earlier.hours) < MAX_RECOVERY_HOURS;
   }
 
   private assertUsable(session: {
@@ -230,6 +266,7 @@ export class SessionsService {
       .where((eb) =>
         eb.or([
           eb('refresh_hash', '=', hash),
+          eb('previous_refresh_hash', '=', hash),
           eb('id', 'in', eb.selectFrom('app.retired_refresh_tokens').select('session_id').where('token_hash', '=', hash)),
         ]),
       )

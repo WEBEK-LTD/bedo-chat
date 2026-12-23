@@ -33,6 +33,7 @@ history. The whole system is one Netlify site plus Supabase: the API runs inside
 | `packages/e2e` | Browser tests of the built site (web app, Admin Dashboard and API) against real Postgres (`pnpm e2e`) |
 | `supabase/migrations` | SQL migrations (Supabase file naming), applied by `@bedo/db` |
 | `scripts` | Repository checks: allowed web routes, client-bundle secret guard, one-site and CSP tests |
+| `deploy/server` | A PostgreSQL on a server of the owner's own and checked copies of the live database in it (D-71) |
 | `docs` | Decision log, phase reports, the deployment guide and the apps guide (`docs/APPS.md`) |
 
 ## Prerequisites

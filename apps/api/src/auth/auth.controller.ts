@@ -201,7 +201,11 @@ export class AuthController {
     try {
       result = await this.sessions.rotate(token, requestInfo(request));
     } catch (error) {
-      clearRefreshCookie(reply, this.env);
+      // D-68: only the answer that the session is over takes the cookie away. When the server itself failed (the
+      // database had no connection, a restart), the device keeps it and tries again.
+      if (error instanceof AppError && error.getStatus() < 500) {
+        clearRefreshCookie(reply, this.env);
+      }
       throw error;
     }
     if (result.kind === 'rotated') {

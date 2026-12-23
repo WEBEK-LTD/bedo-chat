@@ -126,8 +126,9 @@ export const apiEnvSchema = z
     LOG_LEVEL: logLevel,
     DATABASE_URL: runtimePostgresUrl,
     /**
-     * Connections per server-function instance. Each instance serves one request at a time, so a small pool is
-     * enough; many instances can run at once, so keep it small to stay within the database's connection limit.
+     * The most connections one server-function instance may have. A request uses one and closes it after the response;
+     * more only when a query has waited long for it (D-67). Many instances can run at once, so keep it small to stay
+     * within the database's connection limit. One long-running process (local) uses one for each running request.
      */
     DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(20).default(3),
     /** Server-side limit for any single statement; protects the pool from runaway or hung queries. */

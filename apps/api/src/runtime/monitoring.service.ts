@@ -70,9 +70,12 @@ export class MonitoringService {
   }
 
   private async measure(withStorage: boolean): Promise<Measured> {
-    const started = performance.now();
-    await sql`select 1`.execute(this.db);
-    const databaseMs = Math.round((performance.now() - started) * 10) / 10;
+    // With the connection in hand: waiting for this instance's other work on it (D-67) says nothing about the database.
+    const databaseMs = await this.db.connection().execute(async (db) => {
+      const started = performance.now();
+      await sql`select 1`.execute(db);
+      return Math.round((performance.now() - started) * 10) / 10;
+    });
     if (!withStorage || !this.storage.enabled) {
       return { databaseMs, storageOk: null, storageMs: null, storageError: null };
     }

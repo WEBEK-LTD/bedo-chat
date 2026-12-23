@@ -1,0 +1,222 @@
+#!/bin/bash
+# bedo-copy: complete and checked copies of the Bedo Family database on this server.
+#
+#   bedo-copy now      take a copy now and show how it goes
+#   bedo-copy status   the last copies, the next one and the free space
+#   bedo-copy key      the lines that let this server read the old database (nothing in them is secret)
+#
+# The old database is only read, by a user that may not write anything there. Every copy goes into a new database of its
+# own, and is accepted only when every table is the same, value for value, as in the old database at the moment the copy
+# was taken. A copy that was cut off or is different is thrown away, and the earlier ones stay as they are.
+set -euo pipefail
+
+CONFIG=/etc/bedo-db
+PROGRAM=/opt/bedo-db
+[ -r "$CONFIG/copy.conf" ] || { echo "Run this as root." >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$CONFIG/copy.conf" # FILES, OLD_HOST, OLD_PORT, OLD_DATABASE, OLD_USER, KEEP_DAYS
+
+LOG=$FILES/copy.log
+HISTORY=$FILES/history.tsv
+export PATH=$PROGRAM/pgsql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LD_LIBRARY_PATH=$PROGRAM/pgsql/lib
+export LC_ALL=C.UTF-8 PGAPPNAME=bedo-copy
+export OLD="host=$OLD_HOST port=$OLD_PORT dbname=$OLD_DATABASE user=$OLD_USER passfile=$CONFIG/old-database.pass sslmode=verify-full sslrootcert=$CONFIG/old-database.crt gssencmode=disable connect_timeout=20 keepalives_idle=20 keepalives_interval=10 keepalives_count=6"
+
+say() { printf '%s\n' "$*" | tee -a "$LOG"; }
+here() { psql -X -qAt -v ON_ERROR_STOP=1 -h /run/bedo-db -U postgres "$@"; }
+thousands() { sed -E ':again; s/([0-9])([0-9]{3})($|,)/\1,\2\3/; t again' <<< "$1"; }
+rows_of() { awk -v name="$1" '$1 == "table" && $2 == name { rows = $3 } END { print rows + 0 }' "$2"; }
+
+# --- one copy (started by systemd as the user bedo-db) ------------------------------------------------------------------
+
+REASON='' DONE='' STAMP='' WORK=''
+
+remember() { # one line per attempt: time, state, name, tables, rows, users, chats, messages, bytes, seconds, reason
+  local IFS=$'\t'
+  printf '%s\n' "$*" >> "$HISTORY"
+}
+
+ended() { # however a copy ends: when it was not accepted, nothing of it stays
+  local seconds=$((SECONDS))
+  trap - EXIT
+  if [ -z "$DONE" ]; then
+    here -d postgres -c "drop database if exists bedo_new_$STAMP with (force)" > /dev/null 2>&1 || true
+    rm -rf "$WORK"
+    remember "$(date -u +%Y-%m-%dT%H:%M:%SZ)" failed - 0 0 0 0 0 0 "$seconds" "$REASON"
+    say "NOT accepted: $REASON"
+    say "The earlier copies are as they were, and nothing was changed in the old database."
+    exit 1
+  fi
+  rm -rf "$WORK"
+}
+
+fail() { REASON=$1; exit 1; }
+
+first_error() { # the line of a program's messages that says what went wrong
+  { grep -m 1 -iE 'fatal|error|failed' "$1" || head -n 1 "$1"; } 2> /dev/null | cut -c 1-300
+}
+
+after() { # after <mark> <text>: what the text says behind the mark
+  sed -E 's/^[[:space:]]+//' <<< "${2##*"$1"}"
+}
+
+counters_out_of_place() { # what counters.sql said of the old database before and after the reading, and of the new one
+  awk '{ given = $3 - ($4 == "true" ? 0 : 1) }
+    FILENAME == ARGV[1] { least[$2] = given; next }
+    FILENAME == ARGV[2] { most[$2] = given; next }
+    { seen[$2] }
+    !($2 in least && $2 in most && given >= least[$2] && given <= most[$2]) {
+      printf "  the counter %s is at %d and has to be between %d and %d\n", $2, given, least[$2], most[$2]
+    }
+    END { for (name in most) if (!(name in seen)) printf "  the counter %s is missing\n", name }' "$@"
+}
+
+read_old_database() {
+  local problem
+  if psql "$OLD" -X -qAt -v compare="$PROGRAM/share/compare.sql" -v answer="$WORK/old.txt" -v extensions="$WORK/extensions.txt" \
+    -v counters="$PROGRAM/share/counters.sql" -v before="$WORK/before.txt" -v after="$WORK/after.txt" \
+    -f "$PROGRAM/share/read-old.sql" > /dev/null 2> "$WORK/errors.txt" && [ -e "$WORK/copy.complete" ]; then
+    return
+  fi
+  problem=$(first_error "$WORK/errors.txt")
+  case $problem in
+    *'connection to server'*FATAL*)
+      # The old database counts refused sign-ins and shuts an address out for a while, so the next one has to wait.
+      touch "$FILES/refused"
+      fail "the old database does not let this server in: $(after 'FATAL:' "$problem")" ;;
+    *'connection to server'* | *'could not translate host name'*)
+      fail "the old database could not be reached: $(after 'failed:' "$problem")" ;;
+    *) fail "reading the old database was cut off: ${problem:-no answer}" ;;
+  esac
+}
+
+run() {
+  local name new extension free tables rows bytes other wrong
+  [ "$(id -un)" = bedo-db ] || { echo "The system starts this one. Use: bedo-copy now" >&2; exit 1; }
+  umask 077
+  exec 9> "$FILES/copy.lock"
+  flock -n 9 || { say "Another copy is being taken right now."; exit 1; }
+
+  STAMP=$(date -u +%Y%m%d_%H%M%S) name=bedo_$STAMP new=bedo_new_$STAMP
+  export WORK=$FILES/work/$STAMP
+  REASON='it was stopped before it began'
+  trap ended EXIT
+  say "$(date -u '+%Y-%m-%d %H:%M UTC')"
+
+  # What a run left behind that was killed or lost its power. It was never accepted.
+  find "$FILES/work" -mindepth 1 -delete
+  here -d postgres -c "select datname from pg_database where datname ~ '^bedo_new_'" | while read -r other; do
+    here -d postgres -c "drop database \"$other\" with (force)"
+  done
+  mkdir "$WORK"
+
+  if [ -n "$(find "$FILES/refused" -mmin -10 2> /dev/null)" ]; then
+    fail "the old database refused this server a moment ago; the next try is possible after $(date -u -d "@$(($(stat -c %Y "$FILES/refused") + 600))" '+%H:%M UTC')"
+  fi
+  free=$(df -Pm "$FILES" | awk 'NR == 2 { print $4 }')
+  [ "$free" -ge 3000 ] || fail "only $free MB are free on the disk, and a copy wants 3000 MB to be safe"
+
+  say '1/3 Reading the old database (nothing is changed there)'
+  REASON='it was stopped while the old database was read'
+  read_old_database
+  tables=$(grep -c '^table ' "$WORK/old.txt" || true)
+  [ "$tables" -gt 0 ] || fail 'the old database showed no tables at all'
+
+  say '2/3 Writing it into a new database'
+  REASON='it was stopped while the new database was written'
+  here -d postgres -c "create database $new template template0 encoding 'UTF8' locale 'C.UTF-8' locale_provider icu icu_locale 'en-US'"
+  here -d "$new" -c 'create schema extensions' -c 'grant usage on schema extensions to bedo_runtime'
+  while read -r extension; do
+    here -d "$new" -c "create extension \"$extension\" with schema extensions" 2> "$WORK/errors.txt" ||
+      fail "the old database uses the extension $extension: $(first_error "$WORK/errors.txt")"
+  done < "$WORK/extensions.txt"
+  pg_restore --exit-on-error --single-transaction -h /run/bedo-db -U postgres -d "$new" "$WORK/copy.dump" 2> "$WORK/errors.txt" ||
+    fail "writing the new database failed: $(first_error "$WORK/errors.txt")"
+
+  say '3/3 Comparing every table with the old database, value for value'
+  REASON='it was stopped while the two were compared'
+  { here -d "$new" -f "$PROGRAM/share/compare.sql" > "$WORK/new.txt" &&
+    here -d "$new" -f "$PROGRAM/share/counters.sql" > "$WORK/counters.txt"; } 2> "$WORK/errors.txt" ||
+    fail "the new database could not be read: $(first_error "$WORK/errors.txt")"
+  if [ "$(< "$WORK/old.txt")" != "$(< "$WORK/new.txt")" ]; then
+    say "$({ diff "$WORK/old.txt" "$WORK/new.txt" || true; } | head -n 20)"
+    fail 'the new database is not the same as the old one'
+  fi
+  wrong=$(counters_out_of_place "$WORK/before.txt" "$WORK/after.txt" "$WORK/counters.txt")
+  if [ -n "$wrong" ] || [ ! -s "$WORK/before.txt" ]; then
+    say "${wrong:-  the old database showed no counters}"
+    fail 'a counter of the new database is out of place'
+  fi
+
+  REASON='it was stopped while it was put in its place'
+  here -d "$new" -c analyze
+  rows=$(awk '$1 == "table" { sum += $3 } END { print sum }' "$WORK/old.txt")
+  bytes=$(stat -c %s "$WORK/copy.dump")
+  mv "$WORK/copy.dump" "$FILES/copies/$name.dump"
+  cat "$WORK/old.txt" "$WORK/counters.txt" > "$FILES/copies/$name.txt"
+  here -d postgres -c "alter database $new rename to $name"
+  DONE=yes
+  remember "$(date -u +%Y-%m-%dT%H:%M:%SZ)" complete "$name" "$tables" "$rows" "$(rows_of app.users "$FILES/copies/$name.txt")" \
+    "$(rows_of app.conversations "$FILES/copies/$name.txt")" "$(rows_of app.messages "$FILES/copies/$name.txt")" "$bytes" "$SECONDS" -
+  say 'COMPLETE: the new copy is the same as the old database, value for value.'
+  say "  $tables tables, $(thousands "$rows") rows: $(rows_of app.users "$FILES/copies/$name.txt") users, $(rows_of app.conversations "$FILES/copies/$name.txt") chats, $(thousands "$(rows_of app.messages "$FILES/copies/$name.txt")") messages. It took $SECONDS seconds."
+
+  # Only now, with a complete new copy: the two newest stay as databases, and every copy stays as a file for $KEEP_DAYS days.
+  here -d postgres -c "select datname from pg_database where datname ~ '^bedo_[0-9]{8}_[0-9]{6}\$' order by 1 desc offset 2" | while read -r other; do
+    here -d postgres -c "drop database \"$other\" with (force)"
+  done
+  find "$FILES/copies" -maxdepth 1 -type f -name 'bedo_????????_??????.*' -mtime "+$KEEP_DAYS" -delete
+}
+
+# --- what the owner types ----------------------------------------------------------------------------------------------
+
+now() {
+  local from follow ok=yes
+  [ "$(id -u)" = 0 ] || { echo 'Run this as root.' >&2; exit 1; }
+  from=$(($(stat -c %s "$LOG") + 1))
+  tail -c "+$from" -f "$LOG" &
+  follow=$!
+  # The copy belongs to the system, not to this window: closing the window does not stop it.
+  systemctl start bedo-copy.service 2> /dev/null || ok=no
+  sleep 1
+  kill "$follow" 2> /dev/null || true
+  wait "$follow" 2> /dev/null || true
+  if [ "$ok" = no ]; then
+    [ "$(stat -c %s "$LOG")" -ge "$from" ] || journalctl -u bedo-copy.service -n 15 --no-pager
+    exit 1
+  fi
+  if ! systemctl is-enabled --quiet bedo-copy.timer 2> /dev/null; then
+    systemctl enable --quiet --now bedo-copy.timer
+    echo 'From now on a copy is taken every night. To see them: bedo-copy status'
+  fi
+}
+
+status() {
+  local next
+  [ -r "$LOG" ] || { echo 'Run this as root.' >&2; exit 1; }
+  echo 'Copies of the Bedo Family database on this server (the newest last):'
+  if [ -s "$HISTORY" ]; then
+    tail -n 7 "$HISTORY" | while IFS=$'\t' read -r time state name tables rows users chats messages bytes seconds reason; do
+      time=${time:0:10}' '${time:11:5}' UTC'
+      if [ "$state" = complete ]; then
+        echo "  $time  complete  $(thousands "$rows") rows in $tables tables ($users users, $chats chats, $(thousands "$messages") messages), $((bytes / 1048576 + 1)) MB, $seconds s, $name"
+      else
+        echo "  $time  FAILED    $reason"
+      fi
+    done
+  else
+    echo '  none yet: bedo-copy now'
+  fi
+  echo "Kept: $(find "$FILES/copies" -name '*.dump' | wc -l) as files, $(here -d postgres -c "select count(*) from pg_database where datname ~ '^bedo_[0-9]{8}_[0-9]{6}\$'" 2> /dev/null || echo '?') of them as databases. Free space: $(($(df -Pm "$FILES" | awk 'NR == 2 { print $4 }') / 1024)) GB."
+  next=$(systemctl show bedo-copy.timer -p NextElapseUSecRealtime --value 2> /dev/null || true)
+  echo "Next copy: ${next:-every night, once the first one is complete}"
+}
+
+case ${1:-} in
+  run) run ;;
+  now) now ;;
+  status) status ;;
+  key) cat "$CONFIG/old-database.key" ;;
+  *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0" ;;
+esac

@@ -16,8 +16,12 @@ export interface PendingMessage {
   topicId?: string | null;
   createdAt: string;
   status: 'sending' | 'failed';
-  /** Why it failed, when the server refused it (shown to the user). */
+  /** Why it failed, when the server refused it (shown to the user). Null while it is sent again by itself. */
   error: string | null;
+  /** D-67: what a message that is sent again by itself waits for: a connection, or a server that has time. */
+  waitsFor?: 'connection' | 'server';
+  /** How often a busy server could not take it so far. */
+  tries?: number;
 }
 
 /**
@@ -35,6 +39,7 @@ export interface CachedState {
   /** The newest messages of each chat (at most 50 each). */
   messages: Record<string, Message[]>;
   folders: Folder[];
+  /** Where waiting messages were kept before D-70 (now under keys of their own: loadPending). Always written, empty. */
   outbox: PendingMessage[];
 }
 
@@ -43,6 +48,16 @@ const STORE = 'state';
 const KEY = 'current';
 /** Phase 14.4: the signed-in account, so the app opens straight away on the next visit. */
 const ACCOUNT_KEY = 'account';
+/**
+ * D-70: each message waiting to be sent has a key of its own. Every tab saves its whole state under one key, and what
+ * one tab knows would replace what another one still has to send.
+ */
+const PENDING_KEY = 'pending:';
+const pendingKeys = () => IDBKeyRange.bound(PENDING_KEY, `${PENDING_KEY}\uffff`);
+interface KeptMessage {
+  userId: string;
+  item: PendingMessage;
+}
 /** Messages kept per chat in the cache. */
 export const CACHED_MESSAGES_PER_CHAT = 50;
 
@@ -62,19 +77,50 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function run<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
+type Action<T> = (store: IDBObjectStore) => Pick<IDBRequest<T>, 'result'>;
+
+/** One transaction in the browser's storage: its result, or null when it failed. */
+async function transact<T>(mode: IDBTransactionMode, action: Action<T>): Promise<{ result: T } | null> {
   const db = await openDb();
   if (!db) return null;
   try {
-    return await new Promise<T | null>((resolve) => {
+    return await new Promise((resolve) => {
       const transaction = db.transaction(STORE, mode);
       const request = action(transaction.objectStore(STORE));
-      transaction.oncomplete = () => resolve(request.result ?? null);
+      transaction.oncomplete = () => resolve({ result: request.result });
       transaction.onerror = () => resolve(null);
       transaction.onabort = () => resolve(null);
     });
   } finally {
     db.close();
+  }
+}
+
+/** The storage may give no answer at all; the app then goes on without it, after this long. */
+const STORAGE_LIMIT_MS = 5_000;
+
+/**
+ * D-70: a phone can take the storage away while the app sleeps. What was running then fails, sometimes with an exception
+ * or without ever ending; right after that the storage is usually there again, so it is tried once more. A failure is
+ * the end of this one operation only: never of the app's start or of the operations after it.
+ */
+async function run<T>(mode: IDBTransactionMode, action: Action<T>): Promise<T | null> {
+  let late = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      late = true;
+      resolve(null);
+    }, STORAGE_LIMIT_MS);
+  });
+  try {
+    for (let time = 0; time < 2 && !late; time += 1) {
+      const done = await Promise.race([transact(mode, action).catch(() => null), limit]);
+      if (done) return done.result ?? null;
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -86,15 +132,50 @@ let closed = false;
 /** The cached state of this account, or null (nothing cached, or another account's cache, which is erased). */
 export async function loadCache(userId: string): Promise<CachedState | null> {
   closed = false;
-  const state = await run<CachedState>('readonly', (store) => store.get(KEY) as IDBRequest<CachedState>);
+  const state = await run<CachedState>('readonly', (store) => store.get(KEY));
   if (!state) return null;
   if (state.userId !== userId || state.format !== CACHE_FORMAT) {
-    await clearCache();
-    // The cache now belongs to the account that is signing in.
-    closed = false;
+    // What the page of the account before is still writing no longer counts.
+    generation += 1;
+    await run<unknown>('readwrite', (store) => store.delete(KEY));
+    await clearMediaCache();
     return null;
   }
   return state;
+}
+
+/** Waiting messages are saved one after the other, so one that was sent is not written again by an earlier save. */
+let writes: Promise<unknown> = Promise.resolve();
+
+/** This account's messages waiting to be sent, from every tab, oldest first. Another account's are erased. */
+export async function loadPending(userId: string): Promise<PendingMessage[]> {
+  await writes;
+  const kept = (await run<KeptMessage[]>('readonly', (store) => store.getAll(pendingKeys()))) ?? [];
+  const others = kept.filter((entry) => entry.userId !== userId).map((entry) => entry.item.clientId);
+  if (others.length > 0) await writePending(userId, [], others);
+  return kept
+    .filter((entry) => entry.userId === userId)
+    .map((entry) => entry.item)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Keeps waiting messages (new or changed) and forgets those sent or discarded. False when the storage failed. */
+export async function savePending(userId: string, changed: readonly PendingMessage[], gone: readonly string[]): Promise<boolean> {
+  return closed || writePending(userId, changed, gone);
+}
+
+function writePending(userId: string, changed: readonly PendingMessage[], gone: readonly string[]): Promise<boolean> {
+  const started = generation;
+  const write = writes.then(() =>
+    run<number>('readwrite', (store) => {
+      if (started !== generation || closed) return store.count();
+      for (const clientId of gone) store.delete(PENDING_KEY + clientId);
+      for (const item of changed) store.put({ userId, item } satisfies KeptMessage, PENDING_KEY + item.clientId);
+      return store.count();
+    }),
+  );
+  writes = write;
+  return write.then((count) => count !== null);
 }
 
 export async function saveCache(state: CachedState): Promise<void> {
@@ -105,14 +186,18 @@ export async function saveCache(state: CachedState): Promise<void> {
     format: CACHE_FORMAT,
     messages: Object.fromEntries(Object.entries(state.messages).map(([chatId, list]) => [chatId, list.slice(-CACHED_MESSAGES_PER_CHAT)])),
   };
-  await run<unknown>('readwrite', (store) => (started === generation && !closed ? store.put(trimmed, KEY) : store.count()) as IDBRequest<unknown>);
+  await run<unknown>('readwrite', (store) => (started === generation && !closed ? store.put(trimmed, KEY) : store.count()));
+}
+
+/** This page writes nothing more: the browser has gone on to another account, in another tab (D-70). */
+export function closeCache(): void {
+  generation += 1;
+  closed = true;
 }
 
 export async function clearCache(): Promise<void> {
-  generation += 1;
-  closed = true;
-  await run('readwrite', (store) => store.delete(KEY));
-  await run('readwrite', (store) => store.delete(ACCOUNT_KEY));
+  closeCache();
+  await run<unknown>('readwrite', (store) => store.clear());
   await clearMediaCache();
 }
 
@@ -121,10 +206,15 @@ export async function clearCache(): Promise<void> {
  * checked with the server in the background. Erased with the rest of the cache when the session ends.
  */
 export async function loadAccount(): Promise<Me | null> {
-  const stored = await run<{ format: number; me: Me }>('readonly', (store) => store.get(ACCOUNT_KEY) as IDBRequest<{ format: number; me: Me }>);
+  const stored = await run<{ format: number; me: Me }>('readonly', (store) => store.get(ACCOUNT_KEY));
   return stored && stored.format === CACHE_FORMAT && stored.me?.id ? stored.me : null;
 }
 
 export async function saveAccount(me: Me): Promise<void> {
-  await run<unknown>('readwrite', (store) => store.put({ format: CACHE_FORMAT, me }, ACCOUNT_KEY) as IDBRequest<unknown>);
+  await run<unknown>('readwrite', (store) => store.put({ format: CACHE_FORMAT, me }, ACCOUNT_KEY));
+}
+
+/** The next visit waits for the server's answer instead of showing the account kept here. */
+export async function forgetAccount(): Promise<void> {
+  await run<unknown>('readwrite', (store) => store.delete(ACCOUNT_KEY));
 }

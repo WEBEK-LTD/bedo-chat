@@ -34,6 +34,9 @@ export async function shareText(text: string): Promise<'shared' | 'copied'> {
   return 'copied';
 }
 
+/** The newest message is on screen (or nearly). */
+const isAtBottom = (element: HTMLElement) => element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+
 type Mode = { kind: 'normal' } | { kind: 'reply'; message: Message } | { kind: 'edit'; message: Message };
 
 /**
@@ -101,6 +104,8 @@ export function ChatView({
   const [pinIndex, setPinIndex] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  /** The height of the message area when the view last looked at it. */
+  const areaHeight = useRef(0);
   const [showJump, setShowJump] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const peer = chat.peer;
@@ -181,17 +186,41 @@ export function ChatView({
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [chat.id, store]);
 
+  // One's own message is the newest one: the view goes to it, wherever it was.
+  const queued = pending.length + uploads.length;
+  const queuedBefore = useRef(queued);
+  useLayoutEffect(() => {
+    if (queued > queuedBefore.current) atBottom.current = true;
+    queuedBefore.current = queued;
+  }, [queued]);
   // Keep the view at the newest message when it was already there.
   const count = messages.length + pending.length + uploads.length;
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element && atBottom.current) element.scrollTop = element.scrollHeight;
   }, [count, chat.id, selectionKey]);
+  // Also when this area gets smaller: the keyboard opens, or a long message makes the writing box taller.
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    areaHeight.current = element.clientHeight;
+    const observer = new ResizeObserver(() => {
+      areaHeight.current = element.clientHeight;
+      if (atBottom.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const onScroll = useCallback(async () => {
     const element = scroller.current;
     if (!element) return;
-    atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    // A scroll event right after the area got smaller does not mean that the person scrolled away from the newest
+    // message (the view then stopped following the chat, and nothing in it was marked as read).
+    const resized = element.clientHeight !== areaHeight.current;
+    areaHeight.current = element.clientHeight;
+    if (resized && atBottom.current) element.scrollTop = element.scrollHeight;
+    atBottom.current = isAtBottom(element);
     setShowJump(!atBottom.current);
     if (atBottom.current) void store.markRead(chat.id).catch(() => undefined);
     if (element.scrollTop < 120 && !loadingOlder && hasOlder) {
@@ -217,6 +246,7 @@ export function ChatView({
     const element = document.getElementById(`message-${id}`);
     if (element) {
       element.scrollIntoView({ block: 'center' });
+      if (scroller.current) atBottom.current = isAtBottom(scroller.current);
       element.classList.add('bg-surface-selected');
       setTimeout(() => element.classList.remove('bg-surface-selected'), 1500);
       return true;

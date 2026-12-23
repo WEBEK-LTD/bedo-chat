@@ -1,5 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { isDatabaseBusy } from '@bedo/db/runtime';
 import { sql } from 'kysely';
+import type { Executor } from '../audit/audit.service.js';
 import { DatabaseService } from '../database/database.service.js';
 
 /** While the update is missing, each server instance looks again this often (the owner may run it at any time). */
@@ -31,11 +33,15 @@ export class TopicsSchemaService {
 
   constructor(@Inject(DatabaseService) private readonly database: DatabaseService) {}
 
-  /** Whether topics can be used now (cached; see the class comment). Never throws. */
-  async available(): Promise<boolean> {
+  /**
+   * Whether topics can be used now (cached; see the class comment). Throws only while the database has no connection.
+   * Inside a transaction, pass it: it then looks on its own connection instead of waiting for a second one (D-70).
+   */
+  async available(db: Executor = this.database.db): Promise<boolean> {
     const known = this.known;
     if (known && Date.now() < known.until) return known.available;
-    this.probing ??= this.probe().finally(() => {
+    if (db.isTransaction) return this.probe(db);
+    this.probing ??= this.probe(db).finally(() => {
       this.probing = null;
     });
     return this.probing;
@@ -51,7 +57,7 @@ export class TopicsSchemaService {
     this.known = null;
   }
 
-  private async probe(): Promise<boolean> {
+  private async probe(db: Executor): Promise<boolean> {
     try {
       const { rows } = await sql<{ ok: boolean }>`
         select (
@@ -62,11 +68,14 @@ export class TopicsSchemaService {
             where attrelid = 'app.messages'::regclass and attname = 'topic_id' and not attisdropped
           )
         ) as ok
-      `.execute(this.database.db);
+      `.execute(db);
       const available = rows[0]?.ok === true;
       this.known = { available, until: Date.now() + (available ? TOPICS_RECHECK_PRESENT_MS : TOPICS_RECHECK_MISSING_MS) };
       return available;
     } catch (error) {
+      // D-67: no connection for several seconds. The request fails and is tried again; an answer without topics would
+      // show their messages in General.
+      if (isDatabaseBusy(error) || db.isTransaction) throw error;
       // The database is briefly unreachable: no topics for this request, and no long-lived answer either.
       this.logger.warn(`Could not check for the topics update: ${error instanceof Error ? error.message : String(error)}`);
       return false;

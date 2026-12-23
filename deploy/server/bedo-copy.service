@@ -1,0 +1,17 @@
+[Unit]
+Description=Bedo Family: copy of the site's database
+Requires=bedo-db.service
+After=bedo-db.service network-online.target
+
+[Service]
+Type=oneshot
+User=bedo-db
+Group=bedo-db
+ExecStart=/opt/bedo-db/bin/bedo-copy run
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=200%
+MemoryMax=1G

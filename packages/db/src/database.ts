@@ -1,6 +1,9 @@
 import { type ColumnType, type Generated, Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
+import { LimitedPool } from './connections.js';
 import { SUPABASE_ROOT_CA_2021 } from './supabase-ca.js';
+
+export { DatabaseBusyError, isDatabaseBusy } from './connections.js';
 
 export interface AuditLogTable {
   id: Generated<string>;
@@ -907,7 +910,14 @@ export interface Database {
 
 export interface CreateDbOptions {
   connectionString: string;
+  /** The most connections this process ever has open. */
   poolMax?: number;
+  /**
+   * How many of them may be in use without a query waiting first (default: all), asked each time: see LimitedPool.
+   */
+  poolUsual?: () => number;
+  /** A query waited so long for a connection that it gets one beyond the usual number (now `inUse` of them). */
+  onExtraConnection?: (inUse: number) => void;
   applicationName?: string;
   /** Server-side limit for any single statement (Postgres statement_timeout). */
   statementTimeoutMs?: number;
@@ -926,6 +936,8 @@ export interface DbHandle {
   pool: pg.Pool;
   /** Round trip to Postgres, abandoned client-side after `timeoutMs` so a probe never pins a connection. */
   ping(timeoutMs: number): Promise<void>;
+  /** Closes the connections that are not in use (D-67: at the end of a request, before the instance is paused). */
+  closeIdle(): Promise<void>;
 }
 
 /**
@@ -974,10 +986,11 @@ export function connectionTls(connectionString: string): pg.ConnectionConfig['ss
 export function createDb(options: CreateDbOptions): DbHandle {
   const statementTimeoutMs = options.statementTimeoutMs ?? 15_000;
   const transactionPooler = usesTransactionPooler(options.connectionString);
+  const poolMax = options.poolMax ?? 10;
   const pool = new pg.Pool({
     connectionString: options.connectionString,
     ssl: connectionTls(options.connectionString),
-    max: options.poolMax ?? 10,
+    max: poolMax,
     application_name: options.applicationName ?? 'bedo',
     idleTimeoutMillis: options.idleTimeoutMs ?? 30_000,
     connectionTimeoutMillis: 5_000,
@@ -996,10 +1009,28 @@ export function createDb(options: CreateDbOptions): DbHandle {
   pool.on('error', (error: Error) => {
     options.onPoolError?.(error);
   });
-  const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+  const connections = new LimitedPool(pool, {
+    usual: options.poolUsual ?? (() => poolMax),
+    max: poolMax,
+    patienceMs: 500,
+    waitMs: 10_000,
+    retryMs: 5_000,
+    onExtra: options.onExtraConnection,
+  });
+  const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool: connections }) });
   const ping = async (timeoutMs: number): Promise<void> => {
-    // query_timeout is a supported per-query option of node-postgres that its type definitions omit.
-    await pool.query({ text: 'select 1', query_timeout: timeoutMs } as pg.QueryConfig);
+    const client = await connections.connect();
+    let failure: Error | undefined;
+    try {
+      // query_timeout is a supported per-query option of node-postgres that its type definitions omit.
+      await client.query({ text: 'select 1', query_timeout: timeoutMs } as pg.QueryConfig);
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+      throw error;
+    } finally {
+      // A connection whose probe was abandoned is closed, not used again.
+      client.release(failure);
+    }
   };
-  return { db, pool, ping };
+  return { db, pool, ping, closeIdle: () => connections.closeIdle() };
 }

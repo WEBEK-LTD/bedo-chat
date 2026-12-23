@@ -3,17 +3,21 @@ import type { ApiEnv } from '@bedo/config';
 import { createDb, type Database, type DbHandle } from '@bedo/db/runtime';
 import type { Kysely } from 'kysely';
 import { API_ENV } from '../config/tokens.js';
+import { RunningRequests } from './running-requests.js';
 
 @Injectable()
 export class DatabaseService implements OnApplicationShutdown {
   private readonly logger = new Logger(DatabaseService.name);
   readonly db: Kysely<Database>;
-  private readonly pingDatabase: DbHandle['ping'];
+  private readonly handle: DbHandle;
 
-  constructor(@Inject(API_ENV) env: ApiEnv) {
-    const handle = createDb({
+  constructor(@Inject(API_ENV) env: ApiEnv, @Inject(RunningRequests) requests: RunningRequests) {
+    this.handle = createDb({
       connectionString: env.DATABASE_URL,
       poolMax: env.DATABASE_POOL_MAX,
+      // D-67: one connection for each request, so the pooler's limit is not used up when many arrive at once.
+      poolUsual: () => requests.count,
+      onExtraConnection: (inUse) => this.logger.warn(`A query waited too long for this request's database connection: now using ${inUse}`),
       statementTimeoutMs: env.DATABASE_STATEMENT_TIMEOUT_MS,
       applicationName: 'bedo-api',
       // Server functions can be paused between requests; connections left idle are closed soon after.
@@ -21,13 +25,20 @@ export class DatabaseService implements OnApplicationShutdown {
       // A dropped idle connection must never crash the process; the pool replaces it.
       onPoolError: (error) => this.logger.warn(`Idle database connection failed: ${error.message}`),
     });
-    this.db = handle.db;
-    this.pingDatabase = handle.ping;
+    this.db = this.handle.db;
   }
 
   /** Round trip to Postgres, abandoned client-side after `timeoutMs` so a probe never pins a connection. */
   async ping(timeoutMs: number): Promise<void> {
-    await this.pingDatabase(timeoutMs);
+    await this.handle.ping(timeoutMs);
+  }
+
+  /**
+   * Closes the connections nobody is using (D-67). A server instance is paused between requests, and a connection left
+   * open would then count against the pooler's limit until the instance runs again or is removed, minutes later.
+   */
+  async closeIdle(): Promise<void> {
+    await this.handle.closeIdle();
   }
 
   async onApplicationShutdown(): Promise<void> {

@@ -1,10 +1,13 @@
 import 'reflect-metadata';
+import type { OutgoingHttpHeaders } from 'node:http';
 import { isIP } from 'node:net';
 import { Logger } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { type ApiEnv, apiEnvSchema, EnvValidationError, loadEnv } from '@bedo/config';
 import type { FastifyInstance } from 'fastify';
 import { createApp } from './app.js';
+import { visitorBehindCloudflare } from './common/cloudflare.js';
+import { DatabaseService } from './database/database.service.js';
 import { DeferredTasks } from './runtime/deferred-tasks.service.js';
 import { ScheduledService } from './messaging/scheduled.service.js';
 import { MaintenanceService } from './runtime/maintenance.service.js';
@@ -24,6 +27,9 @@ interface ApiRuntime {
   deferred: DeferredTasks;
   maintenance: MaintenanceService;
   scheduled: ScheduledService;
+  database: DatabaseService;
+  /** Requests this instance is answering, including their work after the response. */
+  active: number;
 }
 
 export interface ApiRequestOptions {
@@ -58,6 +64,8 @@ function boot(app: NestFastifyApplication): ApiRuntime {
     deferred: app.get(DeferredTasks),
     maintenance: app.get(MaintenanceService),
     scheduled: app.get(ScheduledService),
+    database: app.get(DatabaseService),
+    active: 0,
   };
 }
 
@@ -70,11 +78,14 @@ function errorResponse(status: number, code: string, message: string): Response 
 
 let warnedNoClientIp = false;
 
-/** The client's address for this request: Netlify's header when it holds an IP address. */
+/**
+ * The client's address for this request: Netlify's header when it holds an IP address, or the visitor Cloudflare names
+ * when the connection comes from its proxy (D-69).
+ */
 export function clientIp(request: Request): string {
   const value = request.headers.get(CLIENT_IP_HEADER)?.trim();
   if (value && isIP(value)) {
-    return value;
+    return visitorBehindCloudflare(value, request.headers) ?? value;
   }
   if (!warnedNoClientIp && process.env.NODE_ENV === 'production') {
     // On Netlify the header is always there; without it every visitor would share one per-address budget.
@@ -153,36 +164,59 @@ async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, o
   const method = request.method.toUpperCase();
   const payload = method === 'GET' || method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer());
 
-  const { result, background } = await api.deferred.runRequest(async () => {
-    api.maintenance.poke();
-    // Phase 6: scheduled messages that are due go out after this response (between the scheduled function's runs).
-    api.scheduled.poke();
-    return api.fastify.inject({
-      method: method as 'GET',
-      url: `${url.pathname.slice(API_PUBLIC_PATH.length) || '/'}${url.search}`,
-      headers,
-      payload,
-      remoteAddress: clientIp(request),
+  // After the response: the work it left to do, then the database connections are closed (D-67). The instance is paused
+  // until its next request, and what it left open would count against the database's limit all that time.
+  const finish = async (background: (() => Promise<void>) | null): Promise<void> => {
+    try {
+      await background?.();
+    } finally {
+      api.active -= 1;
+      if (api.active === 0) {
+        await api.database.closeIdle().catch((error: unknown) => new Logger('Api').warn(`Database connections could not be closed: ${error instanceof Error ? error.message : String(error)}`));
+      }
+    }
+  };
+  api.active += 1;
+  let background: (() => Promise<void>) | null = null;
+  let response: Response;
+  try {
+    const answered = await api.deferred.runRequest(async () => {
+      api.maintenance.poke();
+      // Phase 6: scheduled messages that are due go out after this response (between the scheduled function's runs).
+      api.scheduled.poke();
+      return api.fastify.inject({
+        method: method as 'GET',
+        url: `${url.pathname.slice(API_PUBLIC_PATH.length) || '/'}${url.search}`,
+        headers,
+        payload,
+        remoteAddress: clientIp(request),
+      });
     });
-  });
+    background = answered.background;
+    response = webResponse(method, answered.result);
+  } catch (error) {
+    await finish(background);
+    throw error;
+  }
+  if (options.after) {
+    options.after(() => finish(background));
+  } else {
+    await finish(background);
+  }
+  return response;
+}
 
-  const responseHeaders = new Headers();
+/** The API's answer as the website's route returns it. */
+function webResponse(method: string, result: { statusCode: number; headers: OutgoingHttpHeaders; rawPayload: Buffer }): Response {
+  const headers = new Headers();
   for (const [name, value] of Object.entries(result.headers)) {
     if (value === undefined || HOP_BY_HOP.has(name.toLowerCase())) {
       continue;
     }
     for (const item of Array.isArray(value) ? value : [value]) {
-      responseHeaders.append(name, String(item));
+      headers.append(name, String(item));
     }
   }
   const empty = method === 'HEAD' || result.statusCode === 204 || result.statusCode === 304;
-  const response = new Response(empty ? null : new Uint8Array(result.rawPayload), { status: result.statusCode, headers: responseHeaders });
-  if (background) {
-    if (options.after) {
-      options.after(background);
-    } else {
-      await background();
-    }
-  }
-  return response;
+  return new Response(empty ? null : new Uint8Array(result.rawPayload), { status: result.statusCode, headers });
 }

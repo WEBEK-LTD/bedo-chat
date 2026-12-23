@@ -277,7 +277,7 @@ function ChatRow({ chat, myId, selected, onSelect, onNotice }: { chat: Chat; myI
       ? { label: 'Unmute', icon: 'notifications_active', onSelect: act(() => store.setChatState(chat.id, { mutedUntil: null })) }
       : { label: 'Mute', icon: 'notifications_off', onSelect: act(() => store.setChatState(chat.id, { mutedUntil: FOREVER })) },
     unread
-      ? { label: 'Mark as read', icon: 'mark_chat_read', onSelect: act(() => store.markRead(chat.id)) }
+      ? { label: 'Mark as read', icon: 'mark_chat_read', onSelect: act(() => store.markRead(chat.id, true)) }
       : { label: 'Mark as unread', icon: 'mark_chat_unread', onSelect: act(() => store.setChatState(chat.id, { unread: true })) },
     ...state.folders.map((folder) => {
       const inFolder = folder.chatIds.includes(chat.id);

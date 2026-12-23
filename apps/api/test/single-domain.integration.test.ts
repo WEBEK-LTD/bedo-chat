@@ -174,6 +174,12 @@ describe.runIf(enabled)('one site: the API inside the website (D-36)', () => {
     const events = await query<{ ip: string }>(ctx.ownerUrl, "select host(ip) as ip from audit.security_events where phone = $1 and event like 'otp_requested%'", [phone]);
     expect(events.rows).toEqual([{ ip: '203.0.113.7' }]);
     expect((await query(ctx.ownerUrl, "select 1 from app.rate_events where bucket = 'otp-ip:203.0.113.7'")).rowCount).toBe(1);
+    // D-69: through Cloudflare's proxy, the visitor it names counts, not Cloudflare's address.
+    const proxied = nextPhone();
+    await call('POST', '/v1/auth/otp/request', { body: { phone: proxied }, ip: '172.68.86.108', headers: { 'cf-connecting-ip': '203.0.113.8' } });
+    const behindProxy = await query<{ ip: string }>(ctx.ownerUrl, "select host(ip) as ip from audit.security_events where phone = $1 and event like 'otp_requested%'", [proxied]);
+    expect(behindProxy.rows).toEqual([{ ip: '203.0.113.8' }]);
+    expect((await query(ctx.ownerUrl, "select 1 from app.rate_events where bucket = 'otp-ip:203.0.113.8'")).rowCount).toBe(1);
     // A malformed address is never trusted: such requests share one budget.
     const other = nextPhone();
     await call('POST', '/v1/auth/otp/request', { body: { phone: other }, ip: 'not-an-ip' });

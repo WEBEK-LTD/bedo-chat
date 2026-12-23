@@ -5,6 +5,7 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { ApiEnv } from '@bedo/config';
 import { AppModule } from './app.module.js';
+import { RunningRequests } from './database/running-requests.js';
 
 const BODY_LIMIT_BYTES = 1024 * 1024;
 
@@ -38,6 +39,9 @@ export async function configureApp(app: NestFastifyApplication, env: ApiEnv): Pr
   // no other site is ever allowed to call the API from a browser.
 
   const fastify = app.getHttpAdapter().getInstance();
+  const requests = app.get(RunningRequests);
+  fastify.addHook('onRequest', async () => requests.started());
+  fastify.addHook('onResponse', async () => requests.ended());
   fastify.addHook('onSend', async (request, reply, payload) => {
     void reply.header('x-request-id', String(request.id));
     void reply.header('x-content-type-options', 'nosniff');

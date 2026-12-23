@@ -7,15 +7,8 @@ packages:
 # - dependency install scripts are blocked; any package that wants to run one fails the
 #   install until it is explicitly reviewed and listed below
 minimumReleaseAge: 20160
-# Security exceptions to the 14-day rule. Each entry needs a reason and is removed once the
-# patched version is older than 14 days (recorded in docs/DECISIONS.md).
-# - cross-spawn: 7.1.1 fixes GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f (high) in
-#   7.0.x. Published 2026-11-28; reached only through eslint (development only). Remove after 2026-12-13.
-# - minimatch: 11.0.10 fixes GHSA-3924-r96c-gp9w (low) in 11.0.6-11.0.9. Published 2026-11-30; reached only through
-#   eslint (development only). Remove after 2026-12-15.
-minimumReleaseAgeExclude:
-  - cross-spawn
-  - minimatch
+# A security fix younger than that needs an entry in minimumReleaseAgeExclude with its reason, removed once the patched
+# version is older than 14 days (recorded in docs/DECISIONS.md). None now.
 strictDepBuilds: true
 # Every package with an install script must be listed in allowBuilds after review:
 # true = allowed to run, false = reviewed and deliberately NOT run.

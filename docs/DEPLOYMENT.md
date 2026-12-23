@@ -73,9 +73,8 @@ created, the Netlify site `bedochat`, and `bedochat.com` on Cloudflare pointing 
    token from the API can then listen, each on its own channel). Authentication → Sign In / Providers → turn off
    **Allow new users to sign up** (Bedo Chat never uses Supabase Auth).
 6. **Cloudflare** → `bedochat.com` → **DNS**: set both records (`bedochat.com` A and `www` CNAME) to **DNS only**
-   (click the orange cloud so it turns grey). Values unchanged. Behind Cloudflare's proxy every visitor would reach
-   the API as one of a few Cloudflare addresses and share their sign-in limits; it also injects a script the
-   site's security policy blocks. Then Netlify → Domain management → **HTTPS**: the certificate for `bedochat.com`
+   (click the orange cloud so it turns grey). Values unchanged. Cloudflare's proxy would be one more stop on the way of
+   every request, and it injects a script the site's security policy blocks. Then Netlify → Domain management → **HTTPS**: the certificate for `bedochat.com`
    is issued within minutes (*Verify DNS configuration* / *Provision certificate* if it asks).
 7. **Check**: `https://bedochat.com/api/health/ready` → `{"status":"ok", ...}` with the database `up`; then
    `https://bedochat.com/admin/login` → phone and password → set up the authenticator app → the dashboard opens.
@@ -104,7 +103,9 @@ is not needed.
 4. **The API's connection string** (`DATABASE_URL`): the **transaction pooler**, port **6543**, user
    `bedo_api.<project-ref>` (already filled in, apart from the password, in `docs/netlify-production.env`). The
    site's server functions start and stop with traffic, and the transaction pooler shares a few database
-   connections among all of them. **TLS is automatic**: every connection to a Supabase host is encrypted and fully
+   connections among all of them. It accepts a fixed number of clients (200 on the free plan): the API opens one for
+   each request, closes it after the response, and waits a few seconds for a place when all are taken (D-67).
+   **TLS is automatic**: every connection to a Supabase host is encrypted and fully
    verified against Supabase's root certificate (`Supabase Root 2021 CA`, built into `packages/db`), including the
    host name; a server Supabase did not sign is refused. Nothing to configure, and no `sslmode` is needed.
 5. **Keys** (Project Settings → **API Keys** → *Legacy API keys*): the **anon** (public) key and the
@@ -177,8 +178,9 @@ Android app notifications (D-58): `FCM_SERVICE_ACCOUNT`, the Firebase service ac
 in [`docs/APPS.md`](APPS.md) section A4. Secret. Without it the Android app gets no notifications and nothing else
 changes.
 
-Optional tuning: `LOG_LEVEL` (default `info`), `DATABASE_POOL_MAX` (default `3` per function instance),
-`DATABASE_STATEMENT_TIMEOUT_MS` (default `15000`), `WAABEK_API_URL` (default `https://waabek.com/api/v1/send`).
+Optional tuning: `LOG_LEVEL` (default `info`), `DATABASE_POOL_MAX` (default `3`: the most connections one function
+instance may ever have; a request normally uses one, closed after the response, D-67), `DATABASE_STATEMENT_TIMEOUT_MS`
+(default `15000`), `WAABEK_API_URL` (default `https://waabek.com/api/v1/send`).
 `WAABEK_API_KEY` must not be set: the API refuses to start with it (D-32); the key is set from the Admin Dashboard
 (section 4a the first time, then *OTP / WhatsApp*).
 
@@ -216,7 +218,8 @@ database. If previews are wanted later, give the server variables a value for th
   every 25 seconds (online for 60 seconds each, P-18). Each heartbeat also returns the device's update position,
   so a device that missed a signal catches up within 25 seconds.
 - **Client address.** Per-address limits (one-time codes, admin passwords) count the address Netlify reports in
-  `x-nf-client-connection-ip`. Nothing may proxy in front of the site (section 3).
+  `x-nf-client-connection-ip`; when that is one of Cloudflare's own addresses, the visitor Cloudflare names (D-69).
+  Nothing else may proxy in front of the site (section 3).
 - **Cost.** Netlify bills requests and function time; every open tab sends a heartbeat every 25 seconds. Watch
   the team's usage page in the first weeks.
 
@@ -226,9 +229,10 @@ Health: `https://bedochat.com/api/health/ready` returns `{"status":"ok","checks"
 
 `bedochat.com`'s DNS is on Cloudflare; its records point at Netlify (`bedochat.com` A `75.2.60.5`, `www` CNAME
 `bedochat.netlify.app`). Both must be **DNS only** (grey cloud), not proxied: a proxied record puts Cloudflare in front
-of Netlify, so every visitor would reach the API as one of a few Cloudflare addresses and share their per-address
-limits, and Cloudflare would inject scripts the pages' security policy blocks. Netlify issues and renews the HTTPS
-certificate itself (Domain management → HTTPS). No Cloudflare Worker, Render service or Redis is used (D-36).
+of Netlify, and Cloudflare would inject scripts the pages' security policy blocks. If a record is proxied all the same,
+the API takes each visitor's address from Cloudflare (D-69, `apps/api/src/common/cloudflare.ts`); before, all visitors
+shared a few Cloudflare addresses and their sign-in limits. Netlify issues and renews the HTTPS certificate itself
+(Domain management → HTTPS). No Cloudflare Worker, Render service or Redis is used (D-36).
 
 Notes kept from earlier phases:
 - **Browsers**: the Admin Dashboard needs a browser that sends Fetch Metadata headers (Chrome, Edge,
@@ -413,3 +417,11 @@ Signing in needs the site (section 2) and migration `20261006180000` (section 1)
   and a `POST /api/v1/realtime/heartbeat` every 25 seconds; the Console shows no Content-Security-Policy
   errors on `/`, `/login`, `/admin` and `/admin/login`.
 - Netlify → Logs → Functions shows the API's request logs (no passwords, codes or keys).
+
+## 6. Copies on a server of your own (D-71)
+
+Supabase's free plan makes no backups. `deploy/server` puts a PostgreSQL on a cPanel/WHM server of the owner's and takes a
+complete, compared copy of the live database every night; the site keeps using Supabase and notices nothing. Installing it,
+what it touches and how to remove it: [`deploy/server/README.md`](../deploy/server/README.md). The user it reads the live
+database with is created by
+[`docs/owner-sql/new-server-read-only-user.sql`](owner-sql/new-server-read-only-user.sql) and may write nothing.

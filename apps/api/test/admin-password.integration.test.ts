@@ -1,8 +1,9 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { ADMIN_PASSWORD_RULES, ADMIN_SESSION_COOKIE } from '@bedo/contracts';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashToken } from '../src/common/crypto.js';
 import { currentStep, encryptSecret, generateTotpSecret, hotp } from '../src/admin/totp.js';
+import { TwoStepService } from '../src/auth/two-step.service.js';
 import {
   ADMIN_ORIGIN,
   ADMIN_TEST_PASSWORD,
@@ -26,7 +27,6 @@ const nextPhone = () => `+2010${String(Date.now() % 1e4).padStart(4, '0')}${Stri
 
 const tally = (codes: Array<string | undefined>) =>
   codes.reduce<Record<string, number>>((all, code) => ({ ...all, [code ?? 'ok']: (all[code ?? 'ok'] ?? 0) + 1 }), {});
-const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
 interface Admin {
   id: string;
@@ -240,24 +240,33 @@ describe.runIf(enabled)('Phase 3.2 admin passwords (D-34, real Postgres + Redis,
         wrongPassword: () => login(right.phone, remember('some-guess-password-3')),
       };
       const shapes = new Set<string>();
-      const timings: Record<string, number[]> = {};
-      for (let round = 0; round < 4; round += 1) {
+      const verified = vi.spyOn(app.get(TwoStepService), 'verifyPassword');
+      // The fastest answer of each kind is what its work takes; a busy machine only adds to it. So more rounds bring kinds
+      // that do the same work together, and one that does more or less stays apart however many there are.
+      const fastest: Record<string, number> = {};
+      const alike = () => Object.values(fastest).every((ms) => ms > fastest.wrongPassword! / 2 && ms < fastest.wrongPassword! * 2);
+      for (let round = 0; round < 4 || (round < 40 && !alike()); round += 1) {
         for (const [name, run] of Object.entries(cases)) {
+          verified.mockClear();
           const started = performance.now();
           const response = await run();
-          (timings[name] ??= []).push(performance.now() - started);
+          fastest[name] = Math.min(fastest[name] ?? Infinity, performance.now() - started);
+          // Every path does exactly one Argon2id verification.
+          expect(verified, name).toHaveBeenCalledTimes(1);
           expect(response.statusCode, name).toBe(401);
           const { requestId, ...error } = response.json().error;
           expect(requestId).toBeTruthy();
           shapes.add(JSON.stringify({ status: response.statusCode, error, cookie: response.headers['set-cookie'] ?? null }));
         }
+        // These three are asked again and again: not locked out here.
+        for (const { phone } of [noPassword, disabled, right]) await clearLimits(phone);
       }
+      verified.mockRestore();
       expect([...shapes]).toEqual([JSON.stringify({ status: 401, error: { code: 'CREDENTIALS_INVALID', message: 'The phone number or password is incorrect.' }, cookie: null })]);
-      // Every path does one Argon2id verification, so none is markedly faster than a wrong password.
-      const reference = median(timings.wrongPassword!);
-      for (const [name, values] of Object.entries(timings)) {
-        expect(median(values) / reference, name).toBeGreaterThan(0.5);
-        expect(median(values) / reference, name).toBeLessThan(2);
+      // None is markedly faster or slower than a wrong password.
+      for (const [name, ms] of Object.entries(fastest)) {
+        expect(ms / fastest.wrongPassword!, name).toBeGreaterThan(0.5);
+        expect(ms / fastest.wrongPassword!, name).toBeLessThan(2);
       }
       // Unknown numbers are locked out exactly like admin numbers.
       const stranger = nextPhone();
