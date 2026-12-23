@@ -137,9 +137,12 @@ fail() { REASON=${1//[[:cntrl:]]/ }; exit 1; }
 
 ended() { # however a copy ends: when it was not accepted, nothing of it stays
   local code=$?
+  trap '' TERM # systemd tells everything here to stop, also what only begins now, and this has to be done to its end
   trap - EXIT
   if [ -z "$DONE" ]; then
-    here -d postgres -c "drop database if exists bedo_new_$STAMP with (force)" -c "drop database if exists bedo_$STAMP with (force)" > /dev/null 2>&1 || true
+    # PostgreSQL goes on with what a stopped program had asked of it, such as making the new database. That is ended first.
+    here -d postgres -c "select pg_terminate_backend(pid, 10000) from pg_stat_activity where application_name = 'bedo-copy' and pid <> pg_backend_pid()" \
+      -c "drop database if exists bedo_new_$STAMP with (force)" -c "drop database if exists bedo_$STAMP with (force)" > /dev/null 2>&1 || true
     rm -rf "$WORK" "$FILES/copies/bedo_$STAMP".* || true
     remember failed 0 0 0 0 0 0 "$REASON" - - - || true
     say "NOT accepted: $REASON"
@@ -261,7 +264,10 @@ finish() { # the database of this copy is in its place: which of its photos and 
 
 copy() { # with the lock
   local name new extension free tables other wrong text
-  STAMP=$(date -u +%Y%m%d_%H%M%S) name=bedo_$STAMP new=bedo_new_$STAMP SECONDS=0
+  STAMP=$(date -u +%Y%m%d_%H%M%S)
+  # Every copy has a name of its own, also when the one before it was stopped in its first second or the clock was set back.
+  while grep -qsF "bedo_$STAMP" "$HISTORY" || [ -e "$FILES/copies/bedo_$STAMP.dump" ]; do sleep 0.2; STAMP=$(date -u +%Y%m%d_%H%M%S); done
+  name=bedo_$STAMP new=bedo_new_$STAMP SECONDS=0
   export WORK=$FILES/work/$STAMP
   REASON='it was stopped before it began'
   trap ended EXIT

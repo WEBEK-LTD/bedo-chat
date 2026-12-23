@@ -84,6 +84,7 @@ let_in() { # the owner's file, with the lines of this server: the read-only user
     sed -e "s/'bedo_copy'/'$name'/g" -e "s/\([^']\)bedo_copy\b\([^.]\)/\1\"$name\"\2/g" | old > /dev/null
 }
 copies() { new -d postgres -c "select string_agg(datname, ' ' order by datname) from pg_database where datname ~ '^bedo_[0-9]{8}_'"; }
+at_rest() { until_true 600 on sh -c 'case $(systemctl show -p ActiveState --value bedo-copy) in inactive | failed) ;; *) exit 1 ;; esac'; }
 unfinished() { new -d postgres -c "select count(*) from pg_database where datname ~ '^bedo_new_'"; }
 same_as_text() { # same_as_text <names>: the newest of these databases still is what its text file says
   is "$(new -d "${1##* }" -f /opt/bedo-db/share/compare.sql -f /opt/bedo-db/share/counters.sql)" "$(on cat "/var/lib/bedo-db/copies/${1##* }.txt")"
@@ -205,7 +206,7 @@ systemctl daemon-reload
 systemctl restart bedo-copy.timer
 END
   for _ in $(seq 1 150); do [ "$(on grep -c complete /var/lib/bedo-db/history.tsv)" = 6 ] && break; nap 0.2; done
-  until_true 100 says inactive on systemctl show -p ActiveState --value bedo-copy # it writes that down before it is done
+  at_rest # it writes that down before it is done
   check 'when its time comes, the copy is taken by itself' is "$(on tail -n 1 /var/lib/bedo-db/history.tsv | cut -f 2)" complete
   script <<< 'rm -r /etc/systemd/system/bedo-copy.timer.d; systemctl daemon-reload; systemctl restart bedo-copy.timer'
 
@@ -262,7 +263,7 @@ END
 }
 
 part_cuts() { # copies that are cut off, refused or killed are never accepted, and the earlier one stays as it was
-  local name
+  local name lines
   server 9
   install_it > "$WORK/$PART.install" 2>&1 || bad 'the installer finishes'
   check 'without the user in the old database: refused' says 'does not let this server in' on bedo-copy now
@@ -309,6 +310,44 @@ SQL
   check 'nothing unfinished is left' is "$(unfinished) $(on ls /var/lib/bedo-db/work | wc -l)" '0 0'
   touch "$SITE/mended"
   check 'the next copy gets the photo' says '282 photos and files' on bedo-copy now
+  remember_copies
+
+  # The server is shut down in the moment in which PostgreSQL makes the new database: a lock makes that moment long enough.
+  (new -d postgres -c 'begin; lock table pg_database in share mode; select pg_sleep(60)' > /dev/null 2>&1) &
+  nap 0.5
+  on systemctl start --no-block bedo-copy
+  check 'the new database is being made' until_true 200 says 1 new -d postgres -c "select count(*) from pg_stat_activity where query like 'create database%' and wait_event_type = 'Lock'"
+  on systemctl stop --no-block bedo-copy
+  nap 2
+  new -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where query like 'begin; lock%'" > /dev/null
+  wait
+  at_rest
+  nap 1
+  check 'stopped in that moment: nothing of it is left' nothing_changed
+
+  # Told to stop again and again. systemd does that with everything that a copy still starts while it ends.
+  lines=$(on sh -c 'wc -l < /var/lib/bedo-db/history.tsv')
+  on systemctl start --no-block bedo-copy
+  until_true 300 says 1 unfinished
+  script <<< 'for _ in $(seq 1 60); do systemctl kill -s TERM bedo-copy 2> /dev/null; done'
+  at_rest
+  check 'told to stop again and again: nothing of it is left' nothing_changed
+  check 'and it is written down' is "$(on sh -c 'wc -l < /var/lib/bedo-db/history.tsv') $(on tail -n 1 /var/lib/bedo-db/history.tsv | cut -f 2)" "$((lines + 1)) failed"
+
+  # The names of this second and the next ones are in use: by copies that were stopped at once, or that are here as a file.
+  lines=$(script << 'END'
+cd /var/lib/bedo-db
+for second in 0 1 2 3; do
+  name=bedo_$(date -u -d "$second seconds" +%Y%m%d_%H%M%S)
+  if [ $((second % 2)) = 1 ]; then echo 'an earlier copy' > "copies/$name.dump"; continue; fi
+  printf '%s\tfailed\t%s\t0\t0\t0\t0\t0\t0\t0\tit was stopped before it began\t-\t-\t-\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" >> history.tsv
+done
+wc -l < history.tsv
+END
+)
+  check 'the next copy is complete' says 'COMPLETE' on bedo-copy now
+  check 'and has a name of its own, and a line' is "$(on sh -c 'wc -l < /var/lib/bedo-db/history.tsv')" "$((lines + 1))"
+  check 'the earlier ones are as they were' is "$(on sh -c 'cd /var/lib/bedo-db/copies; for file in $(grep -lx "an earlier copy" *.dump); do rm "$file"; echo "$file"; done | wc -l')" 2
   remember_copies
 
   # The connection breaks in the middle of reading: a table that is locked for a moment makes the middle long enough.

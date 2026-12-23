@@ -276,7 +276,8 @@ describe.runIf(enabled)('comments on channel posts in the browser', () => {
     await info.getByRole('button', { name: 'Close channel info' }).click();
     await openChannel(reader);
     await messages(reader).getByText('Lab reports are due on Thursday').waitFor();
-    expect(await reader.getByTestId('comments-button').count()).toBe(0);
+    // The page opens with what this browser has kept and asks the site at the same time; the button goes with its answer.
+    await reader.getByTestId('comments-button').waitFor({ state: 'detached', timeout: 10_000 });
   });
 
   it('caused no Content-Security-Policy violation or page error anywhere', () => {
