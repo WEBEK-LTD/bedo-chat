@@ -65,10 +65,13 @@ export const adminServerCopiesSchema = z.object({
   live: z.object({ users: count, chats: count, messages: count, files: count, fileBytes: count }),
   /** The copy that is waiting or being taken. */
   current: adminServerCopySchema.nullable(),
-  /** The newest complete copy. */
+  /** The newest complete copy on the connected server; without a server, the newest one that was taken. */
   newest: adminServerCopySchema.nullable(),
-  /** The last copies that ended, the newest first. */
-  copies: z.array(adminServerCopySchema),
+  /**
+   * The last copies that ended, the newest first. `onServer`: the connected server told of it, so it is there. The others
+   * are of a server that was connected before. (Once it is connected a server tells within a minute which copies it has.)
+   */
+  copies: z.array(adminServerCopySchema.extend({ onServer: z.boolean() })),
 });
 export type AdminServerCopies = z.infer<typeof adminServerCopiesSchema>;
 

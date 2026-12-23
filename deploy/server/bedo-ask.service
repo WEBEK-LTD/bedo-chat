@@ -1,6 +1,7 @@
 [Unit]
 Description=Bedo Family: asks the site every minute whether a copy is wanted, and takes it
-Requires=bedo-db.service
+# Wants and not Requires: this goes on asking when somebody stops the database for a while.
+Wants=bedo-db.service
 After=bedo-db.service network-online.target
 # Only a server that was connected with the dashboard has something to ask (bedo-copy connect).
 ConditionPathExists=/etc/bedo-db/site.token

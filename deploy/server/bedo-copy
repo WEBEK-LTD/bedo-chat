@@ -28,10 +28,14 @@ export LD_LIBRARY_PATH=$PROGRAM/pgsql/lib
 export LC_ALL=C.UTF-8 PGAPPNAME=bedo-copy
 export OLD="host=$OLD_HOST port=$OLD_PORT dbname=$OLD_DATABASE user=$OLD_USER passfile=$CONFIG/old-database.pass sslmode=verify-full sslrootcert=$CONFIG/old-database.crt gssencmode=disable connect_timeout=20 keepalives_idle=20 keepalives_interval=10 keepalives_count=6"
 
-say() { printf '%s\n' "$*" | tee -a "$LOG"; }
+say() { printf '%s\n' "$*" | tee -a "$LOG" || true; } # a log that cannot be written ends no copy
 here() { psql -X -qAt -v ON_ERROR_STOP=1 -h /run/bedo-db -U postgres "$@"; }
 thousands() { sed -E ':again; s/([0-9])([0-9]{3})($|,)/\1,\2\3/; t again' <<< "$1"; }
-megabytes() { echo $(($1 / 1048576 + 1)); }
+megabytes() { # only digits are counted with: root reads these numbers from files of the user bedo-db
+  local bytes=0
+  [[ ! $1 =~ ^[0-9]+$ ]] || bytes=$1
+  echo $((10#$bytes / 1048576 + 1))
+}
 rows_of() { awk -v name="$1" '$1 == "table" && $2 == name { rows = $3 } END { print rows + 0 }' "$2"; }
 connected() { [ -s "$TOKEN" ]; }
 # The system's own curl, without the libraries of PostgreSQL. It only goes to https pages whose certificate is right.
@@ -45,14 +49,18 @@ quoted() { # a text as JSON
   printf '"%s"' "${text//[[:cntrl:]]/ }"
 }
 
-site() { # site <what> [json]: calls the site and prints its answer, or says why there is none
+site() { # site <what> [json]: calls the site and prints its answer, or says why there is none, in one line for each try
   # Fails with 1: not reached; 2: it refuses what was sent; 3: asked too often; 4: it does not know this server or code.
   local address answer status head=()
   [ "$1" = connect ] || head=(-H "@$TOKEN")
   # By its name; and straight at its address, for a server that takes the site's name for one of its own websites.
   for address in '' "$SITE_ADDRESS"; do
-    answer=$(download ${address:+--resolve "$SITE_HOST:443:$address"} --connect-timeout 5 --max-time 20 "${head[@]}" \
-      -H 'content-type: application/json' --data-binary @- -w '\n%{http_code}' "https://$SITE_HOST/api/v1/internal/copies/$1" <<< "${2:-{\}}") || continue
+    answer=$(download --stderr - ${address:+--resolve "$SITE_HOST:443:$address"} --connect-timeout 5 --max-time 20 "${head[@]}" \
+      -H 'content-type: application/json' --data-binary @- -w '\n%{http_code}' "https://$SITE_HOST/api/v1/internal/copies/$1" <<< "${2:-{\}}") || {
+      answer=$(grep -m 1 '^curl: (' <<< "$answer" || true)
+      echo "$SITE_HOST could not be reached: ${answer#curl: }" >&2
+      continue
+    }
     status=${answer##*$'\n'} answer=${answer%$'\n'*}
     case "$status $answer" in
       '200 {'*) printf '%s\n' "$answer"; return 0 ;;
@@ -75,6 +83,7 @@ result() { # result <a line of the history>: as the site wants to hear it
   local time=$1 state=$2 attempt=${3#bedo_} seconds=${10} files=${12:--} size=${13:--} missing=${14:--}
   # Copies that failed had no name at first.
   [ "$attempt" != - ] || attempt=$(date -u -d "@$(($(date -d "$time" +%s) - seconds))" +%Y%m%d_%H%M%S)
+  [ "$seconds" -ge 0 ] || seconds=0 # the clock was set back meanwhile
   printf '{"state":"%s","attempt":"%s","finishedAt":"%s","seconds":%d,' "$state" "$attempt" "$time" "$seconds"
   if [ "$state" = complete ]; then
     [ "$files" != - ] || files=null size=null missing=null
@@ -98,13 +107,15 @@ deliver() { # tells the site how the copies ended, those it has not confirmed ye
     # What the site does not understand (2) it would not understand the next time either.
     [ "$status" = 0 ] || [ "$status" = 2 ] || return "$status"
     told=$((told + 1))
-    echo "$told" > "$FILES/told"
+    # On a full disk this cannot be written down. Then the site hears the same again, which does no harm, and is still asked.
+    { echo "$told" > "$FILES/told.new" && mv "$FILES/told.new" "$FILES/told"; } 2> /dev/null || return 0
   done < <(tail -n "+$((told + 1))" "$HISTORY")
 }
 
 # --- one copy (as the user bedo-db) -------------------------------------------------------------------------------------
 
-REASON='' DONE='' STAMP='' WORK=''
+REASON='' STAMP='' WORK='' LIST_ERROR='' NUMBERS=()
+DONE='' # database: the copy of the database is complete and in its place; all: its photos and files are counted too
 
 lock() { # lock <seconds>: one copy at a time; waits that long for the other one
   [ "$(id -un)" = bedo-db ] || { echo "The system starts this one. Use: bedo-copy now" >&2; exit 1; }
@@ -113,27 +124,36 @@ lock() { # lock <seconds>: one copy at a time; waits that long for the other one
   if [ "$1" = 0 ]; then flock -n 9; else flock -w "$1" 9; fi
 }
 
-remember() { # one line per attempt: time, state, name, tables, rows, users, chats, messages, bytes, seconds, reason, files, their bytes, missing files
-  local IFS=$'\t'
-  printf '%s\n' "$*" >> "$HISTORY"
+remember() { # remember <state> <what is in it, 6 numbers> <reason> <files> <their bytes> <missing files>
+  # One line per copy: time, state, name, tables, rows, users, chats, messages, bytes, seconds, reason, files, their bytes,
+  # missing files. It takes the place of an earlier line about the same copy. On a full disk the history stays as it is.
+  local IFS=$'\t' line
+  line=$(date -u +%Y-%m-%dT%H:%M:%SZ)$'\t'$1$'\t'bedo_$STAMP$'\t'"${*:2:6}"$'\t'$SECONDS$'\t'"${*:8}"
+  { [ ! -e "$HISTORY" ] || grep -vF $'\t'"bedo_$STAMP"$'\t' "$HISTORY" || [ $? = 1 ]; } > "$HISTORY.new" &&
+    printf '%s\n' "$line" >> "$HISTORY.new" && mv "$HISTORY.new" "$HISTORY"
 }
 
 fail() { REASON=${1//[[:cntrl:]]/ }; exit 1; }
 
 ended() { # however a copy ends: when it was not accepted, nothing of it stays
-  local code=$? seconds=$((SECONDS))
+  local code=$?
   trap - EXIT
   if [ -z "$DONE" ]; then
-    here -d postgres -c "drop database if exists bedo_new_$STAMP with (force)" > /dev/null 2>&1 || true
-    rm -rf "$WORK"
-    remember "$(date -u +%Y-%m-%dT%H:%M:%SZ)" failed "bedo_$STAMP" 0 0 0 0 0 0 "$seconds" "$REASON"
+    here -d postgres -c "drop database if exists bedo_new_$STAMP with (force)" -c "drop database if exists bedo_$STAMP with (force)" > /dev/null 2>&1 || true
+    rm -rf "$WORK" "$FILES/copies/bedo_$STAMP".* || true
+    remember failed 0 0 0 0 0 0 "$REASON" - - - || true
     say "NOT accepted: $REASON"
     say "The earlier copies are as they were, and nothing was changed in the old database."
     deliver > /dev/null 2>&1 || true
     exit 1
   fi
-  [ "$code" = 0 ] || say 'The copy is fine, but clearing away the oldest ones did not work. It is tried again after the next one.'
-  rm -rf "$WORK"
+  if [ "$DONE" = database ]; then
+    say '    This was stopped before the end. The next copy gets the rest.'
+    finish || true
+  elif [ "$code" != 0 ]; then
+    say 'The copy is fine, but clearing away the oldest ones did not work. It is tried again after the next one.'
+  fi
+  rm -rf "$WORK" || true
   deliver > /dev/null 2>&1 || true
 }
 
@@ -158,12 +178,14 @@ counters_out_of_place() { # what counters.sql said of the old database before an
 
 read_old_database() {
   local problem
-  if psql "$OLD" -X -qAt -v compare="$PROGRAM/share/compare.sql" -v answer="$WORK/old.txt" -v extensions="$WORK/extensions.txt" \
-    -v counters="$PROGRAM/share/counters.sql" -v before="$WORK/before.txt" -v after="$WORK/after.txt" -v files="$WORK/files.tsv" \
-    -f "$PROGRAM/share/read-old.sql" > /dev/null 2> "$WORK/errors.txt" && [ -e "$WORK/copy.complete" ]; then
+  psql "$OLD" -X -qAt -v compare="$PROGRAM/share/compare.sql" -v answer="$WORK/old.txt" -v extensions="$WORK/extensions.txt" \
+    -v counters="$PROGRAM/share/counters.sql" -v before="$WORK/before.txt" -v after="$WORK/after.txt" -v files="$WORK/files.part" \
+    -f "$PROGRAM/share/read-old.sql" > /dev/null 2> "$WORK/errors.txt" || true
+  problem=$(first_error "$WORK/errors.txt")
+  if [ -e "$WORK/copy.complete" ] && [ -e "$WORK/read.complete" ]; then
+    LIST_ERROR=$problem # only the list of the photos and files can be missing now
     return
   fi
-  problem=$(first_error "$WORK/errors.txt")
   case $problem in
     *'connection to server'*FATAL*)
       # The old database counts refused sign-ins and shuts an address out for a while, so the next one has to wait.
@@ -197,11 +219,11 @@ fetch() { # fetch <list>: gets the files of a list (100 at most) and keeps those
   rm -rf "$folder"
 }
 
-fetch_missing() { # everything on the list of this copy that is not here yet
+fetch_missing() { # fetch_missing <list>: everything on it that is not here yet
   local try part bytes
   for try in 1 2 3; do
     kept_files > "$WORK/kept.txt"
-    awk -F '\t' 'FILENAME == ARGV[1] { kept[$1]; next } $2 != "-" && !($2 in kept) && !seen[$2]++' "$WORK/kept.txt" "$WORK/files.tsv" > "$WORK/wanted.tsv"
+    awk -F '\t' 'FILENAME == ARGV[1] { kept[$1]; next } $2 != "-" && !($2 in kept) && !seen[$2]++' "$WORK/kept.txt" "$1" > "$WORK/wanted.tsv"
     [ -s "$WORK/wanted.tsv" ] || return 0
     bytes=$(awk '{ sum += $1 } END { printf "%.0f", sum }' "$WORK/wanted.tsv")
     [ "$try" -gt 1 ] || say "    $(wc -l < "$WORK/wanted.tsv") of them are new, $(megabytes "$bytes") MB"
@@ -220,8 +242,25 @@ fetch_missing() { # everything on the list of this copy that is not here yet
   done
 }
 
+finish() { # the database of this copy is in its place: which of its photos and files are here?
+  local list=$FILES/copies/bedo_$STAMP.files files='' size='' missing='' by_size=0
+  if [ -e "$list" ] && kept_files > "$WORK/kept.txt"; then
+    IFS=$'\t' read -r files size missing by_size < <(awk -F '\t' 'FILENAME == ARGV[1] { kept[$1]; next }
+      $2 in kept { files++; size += $1; by_size += $2 ~ /-/; next } { missing++ }
+      END { printf "%d\t%.0f\t%d\t%d\n", files, size, missing, by_size }' "$WORK/kept.txt" "$list") || true
+  fi
+  remember complete "${NUMBERS[@]}" - "${files:--}" "${size:--}" "${missing:--}"
+  DONE=all
+  say 'COMPLETE: the new copy is the same as the old database, value for value.'
+  say "  ${NUMBERS[0]} tables, $(thousands "${NUMBERS[1]}") rows: ${NUMBERS[2]} users, ${NUMBERS[3]} chats, $(thousands "${NUMBERS[4]}") messages. It took $SECONDS seconds."
+  [ -n "$files" ] || return 0
+  [ "$files" = 0 ] || say "  $(thousands "$files") photos and files, $(megabytes "$size") MB, each one checked."
+  [ "$by_size" = 0 ] || say "  Of these, $(thousands "$by_size") only by the size: files that were uploaded in parts have no MD5."
+  [ "$missing" = 0 ] || say "  NOT here: $(thousands "$missing") more photos and files could not be fetched. They are tried again with the next copy."
+}
+
 copy() { # with the lock
-  local name new extension free tables rows bytes other wrong files=- size=- missing=-
+  local name new extension free tables other wrong text
   STAMP=$(date -u +%Y%m%d_%H%M%S) name=bedo_$STAMP new=bedo_new_$STAMP SECONDS=0
   export WORK=$FILES/work/$STAMP
   REASON='it was stopped before it began'
@@ -230,6 +269,7 @@ copy() { # with the lock
 
   # What a run left behind that was killed or lost its power. It was never accepted.
   find "$FILES/work" -mindepth 1 -delete
+  here -d postgres -c 'select 1' > /dev/null 2>&1 || fail 'the new database on this server does not run (systemctl status bedo-db)'
   here -d postgres -c "select datname from pg_database where datname ~ '^bedo_new_'" | while read -r other; do
     here -d postgres -c "drop database \"$other\" with (force)"
   done
@@ -277,43 +317,37 @@ copy() { # with the lock
     fail 'a counter of the new database is out of place'
   fi
 
-  if ! connected; then
-    say '4/4 Photos and files: left out, because this server is not connected with the dashboard (bedo-copy connect)'
-  elif [ -e "$WORK/files.tsv" ]; then
-    say "4/4 Photos and files: $(thousands "$(wc -l < "$WORK/files.tsv")")"
-    REASON='it was stopped while the photos and files were fetched'
-    QUIET=''
-    tell files
-    if [ -z "$QUIET" ]; then fetch_missing; else say "    New ones come with the next copy: $QUIET"; fi
-    kept_files > "$WORK/kept.txt"
-    IFS=$'\t' read -r files size missing < <(awk -F '\t' 'FILENAME == ARGV[1] { kept[$1]; next } $2 in kept { files++; size += $1; next } { missing++ }
-      END { printf "%d\t%.0f\t%d\n", files, size, missing }' "$WORK/kept.txt" "$WORK/files.tsv")
-  fi
-
   REASON='it was stopped while it was put in its place'
   here -d "$new" -c analyze
-  rows=$(awk '$1 == "table" { sum += $3 } END { print sum }' "$WORK/old.txt")
-  bytes=$(stat -c %s "$WORK/copy.dump")
+  text=$FILES/copies/$name.txt
   mv "$WORK/copy.dump" "$FILES/copies/$name.dump"
-  [ "$files" = - ] || mv "$WORK/files.tsv" "$FILES/copies/$name.files"
-  cat "$WORK/old.txt" "$WORK/counters.txt" > "$FILES/copies/$name.txt"
+  cat "$WORK/old.txt" "$WORK/counters.txt" > "$text"
+  NUMBERS=("$tables" "$(awk '$1 == "table" { sum += $3 } END { print sum }' "$WORK/old.txt")" "$(rows_of app.users "$text")"
+    "$(rows_of app.conversations "$text")" "$(rows_of app.messages "$text")" "$(stat -c %s "$FILES/copies/$name.dump")")
   here -d postgres -c "alter database $new rename to $name"
-  DONE=yes
-  remember "$(date -u +%Y-%m-%dT%H:%M:%SZ)" complete "$name" "$tables" "$rows" "$(rows_of app.users "$FILES/copies/$name.txt")" \
-    "$(rows_of app.conversations "$FILES/copies/$name.txt")" "$(rows_of app.messages "$FILES/copies/$name.txt")" "$bytes" "$SECONDS" - "$files" "$size" "$missing"
-  say 'COMPLETE: the new copy is the same as the old database, value for value.'
-  say "  $tables tables, $(thousands "$rows") rows: $(rows_of app.users "$FILES/copies/$name.txt") users, $(rows_of app.conversations "$FILES/copies/$name.txt") chats, $(thousands "$(rows_of app.messages "$FILES/copies/$name.txt")") messages. It took $SECONDS seconds."
-  if [ "$files" != - ]; then
-    [ "$files" = 0 ] || say "  $(thousands "$files") photos and files, $(megabytes "$size") MB, each one checked."
-    [ "$missing" = 0 ] || say "  NOT here: $(thousands "$missing") more photos and files could not be fetched. They are tried again with the next copy."
+  DONE=database
+  remember complete "${NUMBERS[@]}" - - - -
+
+  # From here on the copy of the database is safe, whatever happens to the photos and files.
+  if ! connected; then
+    say '4/4 Photos and files: left out, because this server is not connected with the dashboard (bedo-copy connect)'
+  elif [ ! -e "$WORK/files.tsv" ]; then
+    say "4/4 Photos and files: left out, because the old database did not give their list. ${LIST_ERROR:-It has none.}"
+  else
+    say "4/4 Photos and files: $(thousands "$(wc -l < "$WORK/files.tsv")")"
+    mv "$WORK/files.tsv" "$FILES/copies/$name.files"
+    QUIET=''
+    tell files
+    if [ -z "$QUIET" ]; then fetch_missing "$FILES/copies/$name.files"; else say "    New ones come with the next copy: $QUIET"; fi
   fi
+  finish
 
   # Only now, with a complete new copy: the two newest stay as databases, and every copy stays as a file for $KEEP_DAYS days.
   here -d postgres -c "select datname from pg_database where datname ~ '^bedo_[0-9]{8}_[0-9]{6}\$' order by 1 desc offset 2" | while read -r other; do
     here -d postgres -c "drop database \"$other\" with (force)"
   done
   find "$FILES/copies" -maxdepth 1 -type f -name 'bedo_????????_??????.*' -mtime "+$KEEP_DAYS" -delete
-  if [ "$files" != - ]; then # photos and files that are on no list any more
+  if [ -e "$FILES/copies/$name.files" ]; then # photos and files that are on no list any more
     awk -F '\t' 'FILENAME != ARGV[ARGC - 1] { listed[$2]; next } !($1 in listed)' "$FILES"/copies/bedo_*.files "$WORK/kept.txt" | while read -r other; do
       rm -f "$FILES/files/${other:0:2}/$other"
     done
@@ -332,8 +366,12 @@ ask() { # is a copy wanted? Then it is taken here and now
   local answer status=0
   connected || return 0
   lock 0 || return 0 # a copy is being taken, and tells the site by itself
-  { deliver && answer=$(site next); } 2> "$FILES/site.error" || status=$?
-  [ "$status" = 0 ] || return "$status" # "bedo-copy status" shows why
+  { deliver && answer=$(site next); } 2> "$FILES/site.tries" || status=$?
+  if [ "$status" != 0 ]; then
+    mv "$FILES/site.tries" "$FILES/site.error" # "bedo-copy status" shows why
+    return "$status"
+  fi
+  rm -f "$FILES/site.tries" "$FILES/site.error" # it answered, even if only at the second address
   touch "$FILES/site.answered"
   [[ $answer == *'"wanted":true'* ]] || return 0
   copy
@@ -381,14 +419,15 @@ connect() {
   answer=$(site connect "{\"code\":$(quoted "$code"),\"server\":$(quoted "$(hostname -f 2> /dev/null || uname -n)")}" 2>&1) || status=$?
   case $status in
     0) ;;
-    1) echo "NOT connected: $SITE_HOST could not be reached from this server: $answer" >&2; exit 1 ;;
+    1) echo "NOT connected. ${answer//$'\n'/; }" >&2; exit 1 ;;
     3) echo 'NOT connected: too many tries. Wait 15 minutes, then make a new code in the dashboard.' >&2; exit 1 ;;
     *) echo 'NOT connected: the site does not accept this code. A code works once and for 15 minutes: make a new one in the dashboard.' >&2; exit 1 ;;
   esac
   [[ $answer =~ \"token\":\"([A-Za-z0-9_-]{20,})\" ]] || { echo 'NOT connected: the site gave an answer that this program does not understand.' >&2; exit 1; }
   printf 'x-bedo-copies: %s\n' "${BASH_REMATCH[1]}" | install -o root -g bedo-db -m 0640 /dev/stdin "$TOKEN"
-  rm -f "$FILES/told" # the dashboard is told about the copies that are here already
-  systemctl enable --quiet --now bedo-ask.service
+  rm -f "$FILES/told" "$FILES/site.error" # the dashboard is told about the copies that are here already
+  # The nightly copies begin here too: the first copy may be the one that is asked for on the page.
+  systemctl enable --quiet --now bedo-ask.service bedo-copy.timer
   echo 'CONNECTED. The Admin Dashboard shows this server now, and "Copy now" works there.'
 }
 
@@ -416,6 +455,8 @@ status() {
   echo "Next copy: ${next:-every night, once the first one is complete}"
   if ! connected; then
     echo 'Dashboard: not connected (bedo-copy connect)'
+  elif ! systemctl is-active --quiet bedo-ask.service; then
+    echo 'Dashboard: connected, but this server does not ask the site at the moment. To begin again: systemctl restart bedo-ask'
   elif [ -s "$FILES/site.error" ]; then
     echo "Dashboard: $(tail -n 1 "$FILES/site.error" | cut -c 1-300)"
   else

@@ -9493,6 +9493,9 @@
                     "string",
                     "null"
                   ]
+                },
+                "onServer": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -9512,7 +9515,8 @@
                 "fileBytes",
                 "missingFiles",
                 "seconds",
-                "reason"
+                "reason",
+                "onServer"
               ]
             }
           }

@@ -10,14 +10,18 @@ import {
 } from '@bedo/api-client';
 import { SERVER_COPY_RULES, SERVER_COPY_STEPS, type ServerCopyStep } from '@bedo/contracts';
 import { Icon, type IconName } from '@bedo/ui';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage, formatDateTime } from '../_lib/api';
 import { connectLine } from '../_lib/connect-line';
 import { SectionTitle, useLoader } from './console-ui';
 import { Button, FormError, Notice } from './ui';
 
-type Copy = AdminServerCopies['copies'][number];
+type Copy = NonNullable<AdminServerCopies['newest']>;
+type EndedCopy = AdminServerCopies['copies'][number];
 type Server = NonNullable<AdminServerCopies['server']>;
+
+/** An answer that takes longer than this is not waited for any more. */
+const GIVE_UP_MS = 20_000;
 
 const STEP_LABELS: Record<ServerCopyStep, string> = {
   reading: 'Reading the live database',
@@ -81,10 +85,10 @@ function Steps({ current }: { current: ServerCopyStep | null }) {
   );
 }
 
-/** The one thing to know: is a copy on its way, is the newest one complete, or did the last one fail? */
+/** The one thing to know: is a copy on its way, is the newest one on this server complete, or did the last one fail? */
 function State({ data, server }: { data: AdminServerCopies; server: Server }) {
   const { current, newest } = data;
-  const last = data.copies[0] ?? null;
+  const last = data.copies.find((copy) => copy.onServer);
   if (current?.state === 'waiting') {
     return server.answering ? (
       <Banner tone="busy" icon="schedule" title="Waiting for the server">
@@ -123,14 +127,15 @@ function State({ data, server }: { data: AdminServerCopies; server: Server }) {
     return (
       <Banner tone={newest.missingFiles ? 'warning' : 'good'} icon={newest.missingFiles ? 'warning' : 'check_circle'} title={`Complete copy of ${formatDateTime(newest.startedAt)}`}>
         <p>Every table on {server.name} is the same as in the live database at that moment, value for value.</p>
-        {newest.files === null ? <p>Photos and files are not in this copy yet: it was taken before the server was connected with this page. The next copy has them.</p> : null}
+        {newest.files === null ? <p>Photos and files are not in this copy yet. The next copy fetches them.</p> : null}
         {newest.missingFiles ? <p>{plural(newest.missingFiles, 'photo or file', 'photos and files')} could not be fetched. The next copy tries again.</p> : null}
       </Banner>
     );
   }
   return (
-    <Banner tone="plain" icon="schedule" title="No copy yet">
+    <Banner tone="plain" icon="schedule" title={`No copy on ${server.name} yet`}>
       <p>Press &quot;Copy now&quot; to take the first one.</p>
+      {data.copies.length > 0 ? <p>The copies below are of a server that was connected before. If they are on this one too, it says so within a minute.</p> : null}
     </Banner>
   );
 }
@@ -194,7 +199,7 @@ function Comparison({ data }: { data: AdminServerCopies }) {
   );
 }
 
-function LastCopies({ copies }: { copies: Copy[] }) {
+function LastCopies({ copies }: { copies: EndedCopy[] }) {
   return (
     <section aria-labelledby="last-title" className="flex flex-col gap-3">
       <h2 id="last-title" className="font-semibold">
@@ -223,6 +228,7 @@ function LastCopies({ copies }: { copies: Copy[] }) {
                 <p className="text-xs text-ink-secondary">
                   {copy.requestedBy ? `Asked for by ${copy.requestedBy}` : 'Taken by the server itself'}
                   {copy.seconds === null ? '' : ` · ${took(copy.seconds)}`}
+                  {copy.onServer ? '' : ' · on a server that was connected before'}
                 </p>
               </div>
             </li>
@@ -347,12 +353,21 @@ function Connection({
  */
 export function ServerCopies({ onSessionError }: { onSessionError: (error: unknown) => void }) {
   const [updateMissing, setUpdateMissing] = useState(false);
+  /** When the newest request began, while its answer is on its way. */
+  const asked = useRef<number | null>(null);
   const { data, setData, error, reload } = useLoader(
-    () =>
-      adminServerCopies().catch((caught: unknown) => {
-        setUpdateMissing(caught instanceof ApiError && caught.code === 'FEATURE_UNAVAILABLE');
-        throw caught;
-      }),
+    () => {
+      const now = Date.now();
+      asked.current = now;
+      return adminServerCopies()
+        .catch((caught: unknown) => {
+          setUpdateMissing(caught instanceof ApiError && caught.code === 'FEATURE_UNAVAILABLE');
+          throw caught;
+        })
+        .finally(() => {
+          if (asked.current === now) asked.current = null;
+        });
+    },
     onSessionError,
     [],
   );
@@ -362,11 +377,13 @@ export function ServerCopies({ onSessionError }: { onSessionError: (error: unkno
   const [actionError, setActionError] = useState<string | null>(null);
 
   const waiting = code !== null || isOpen(data?.current ?? null);
-  // Every few seconds while something is on its way, else twice a minute; not while the page is in the background.
+  // Every few seconds while something is on its way, else twice a minute; not while the page is in the background. Asking
+  // again drops the answer that is on its way, so on a slow connection that one is waited for.
   useEffect(() => {
     const timer = setInterval(
       () => {
-        if (document.visibilityState === 'visible') reload();
+        const answerIsComing = asked.current !== null && Date.now() - asked.current < GIVE_UP_MS;
+        if (document.visibilityState === 'visible' && !answerIsComing) reload();
       },
       waiting ? 3_000 : 30_000,
     );
@@ -383,6 +400,12 @@ export function ServerCopies({ onSessionError }: { onSessionError: (error: unkno
     const timer = setTimeout(() => setCode(null), Math.max(0, new Date(code.expiresAt).getTime() - Date.now()));
     return () => clearTimeout(timer);
   }, [code]);
+
+  /** What a button changed. The page is asked for once more: an answer from before the change may still be on its way. */
+  function show(changed: AdminServerCopies) {
+    setData(changed);
+    reload();
+  }
 
   async function act(work: () => Promise<void>, explain: (error: unknown) => string = errorMessage) {
     setBusy(true);
@@ -402,7 +425,7 @@ export function ServerCopies({ onSessionError }: { onSessionError: (error: unkno
       <div className="flex flex-wrap items-start justify-between gap-4">
         <SectionTitle note="Everything on your own server: the database, photos and files. The live site is only read, and nothing on it is changed or deleted.">Server copies</SectionTitle>
         {data?.server ? (
-          <Button busy={busy} disabled={isOpen(data.current)} onClick={() => void act(async () => setData(await adminRequestServerCopy()), requestError)}>
+          <Button busy={busy} disabled={isOpen(data.current)} onClick={() => void act(async () => show(await adminRequestServerCopy()), requestError)}>
             Copy now
           </Button>
         ) : null}
@@ -425,7 +448,7 @@ export function ServerCopies({ onSessionError }: { onSessionError: (error: unkno
                 setCode(await adminServerCopyCode());
               })
             }
-            onDisconnect={() => void act(async () => setData(await adminDisconnectCopyServer()))}
+            onDisconnect={() => void act(async () => show(await adminDisconnectCopyServer()))}
           />
         </>
       ) : null}

@@ -18,6 +18,9 @@ const MODERATOR = '+201000018101';
 const attempt = (secondsAgo: number) =>
   new Date(Date.now() - secondsAgo * 1000).toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
 
+/** The page's own question, which it asks again and again. */
+const PAGE_DATA = '**/api/v1/admin/server-copies';
+
 /**
  * D-72: the page "Server copies". The Super Admin connects the server with the line the page shows, presses "Copy now",
  * follows the copy without reloading, and compares the live site with the newest copy. The test plays the server with
@@ -58,6 +61,15 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     await open(admin);
   };
   const state = (text: string) => admin.getByTestId('copies-state').getByText(text).waitFor();
+  const step = (text: string) => admin.getByRole('list', { name: 'Steps' }).getByRole('listitem').and(admin.locator('[aria-current=step]')).getByText(text).waitFor();
+  const copies = () => admin.getByRole('list', { name: 'Last copies' }).getByRole('listitem');
+  /** The one-time code in the line that the page shows. On Netlify the build knows its commit, and the line installs the server's programs of that commit too. */
+  const shownCode = async () => {
+    const line = await admin.getByTestId('connect-line').innerText();
+    const code = /(?:^bedo-copy connect |^mkdir -p .+\/bedo-chat\/tar\.gz\/[0-9a-f]{40} \| .+ BEDO_CODE=)((?:[0-9A-Z]{4}-){3}[0-9A-Z]{4})(?: bash \/root\/bedo-server\/install\.sh)?$/.exec(line)?.[1];
+    expect(code, line).toBeDefined();
+    return { line, code };
+  };
   const row = async (label: string) =>
     (await admin.getByRole('row').filter({ has: admin.getByRole('rowheader', { name: label }) }).getByRole('cell').allInnerTexts()).join(' | ');
 
@@ -98,10 +110,7 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     await admin.getByText('No server is connected yet.').waitFor();
     expect(await admin.getByRole('button', { name: 'Copy now' }).count()).toBe(0);
     await admin.getByRole('button', { name: 'Connect a server' }).click();
-    const line = await admin.getByTestId('connect-line').innerText();
-    // On Netlify the build knows its commit, and the line installs the server's programs of that commit too.
-    const code = /(?:^bedo-copy connect |^mkdir -p .+\/bedo-chat\/tar\.gz\/[0-9a-f]{40} \| .+ BEDO_CODE=)((?:[0-9A-Z]{4}-){3}[0-9A-Z]{4})(?: bash \/root\/bedo-server\/install\.sh)?$/.exec(line)?.[1];
-    expect(code, line).toBeDefined();
+    const { line, code } = await shownCode();
     await admin.getByRole('button', { name: 'Copy the line' }).click();
     await admin.getByRole('button', { name: 'Copied' }).waitFor();
     expect(await admin.evaluate(() => navigator.clipboard.readText())).toBe(line);
@@ -111,7 +120,7 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     // The page notices it by itself, and the line, which works only once, is gone.
     await admin.getByTestId('server-name').getByText('host.example.test').waitFor();
     await admin.getByTestId('connect-line').waitFor({ state: 'detached' });
-    await state('No copy yet');
+    await state('No copy on host.example.test yet');
     expect(await row('Accounts')).toBe('12 | — | —');
     expect(await row('Photos and files')).toBe('40 | — | —');
   });
@@ -124,12 +133,11 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     expect(await server('next')).toEqual({ wanted: true });
 
     const name = attempt(95);
-    const steps = admin.getByRole('list', { name: 'Steps' }).getByRole('listitem');
     await server('report', { state: 'running', attempt: name, step: 'reading' });
     await state('A copy is being taken');
-    await steps.and(admin.locator('[aria-current=step]')).getByText('Reading the live database').waitFor();
+    await step('Reading the live database');
     await server('report', { state: 'running', attempt: name, step: 'comparing' });
-    await steps.and(admin.locator('[aria-current=step]')).getByText('Comparing every table').waitFor();
+    await step('Comparing every table');
     await shot(admin, '72-copies-2-running');
 
     const numbers = { tables: 77, rows: 146705, users: 12, chats: 0, messages: 0, files: 40, fileBytes: 12_000_000, missingFiles: 0 };
@@ -138,8 +146,7 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     await admin.getByText('Every table on host.example.test is the same as in the live database at that moment, value for value.').waitFor();
     expect(await row('Accounts')).toBe('12 | 12 | 0');
     expect(await row('Photos and files')).toBe('40 | 40 | 0');
-    const last = admin.getByRole('list', { name: 'Last copies' }).getByRole('listitem');
-    expect(await last.innerText()).toMatch(/^Complete · .+\n+146,705 rows in 77 tables: 12 accounts, 0 chats, 0 messages, 40 photos and files\n+Asked for by Head Office · 95 seconds$/);
+    expect(await copies().innerText()).toMatch(/^Complete · .+\n+146,705 rows in 77 tables: 12 accounts, 0 chats, 0 messages, 40 photos and files\n+Asked for by Head Office · 95 seconds$/);
     expect(await admin.getByRole('button', { name: 'Copy now' }).isEnabled()).toBe(true);
 
     // Students go on: the page shows what is not in the copy yet.
@@ -162,9 +169,14 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     await shot(admin, '72-copies-4-failed');
   });
 
+  /** The newest copy, as its server told of it. */
+  let newest: object = {};
+  const complete = async (secondsAgo: number, files: object) => {
+    newest = { state: 'complete', attempt: attempt(secondsAgo), finishedAt: new Date().toISOString(), seconds: 9, tables: 77, rows: 5, users: 13, chats: 0, messages: 0, ...files };
+    await server('report', newest);
+  };
+
   it('says how many photos could not be fetched, and when a copy has none', async () => {
-    const complete = (secondsAgo: number, files: object) =>
-      server('report', { state: 'complete', attempt: attempt(secondsAgo), finishedAt: new Date().toISOString(), seconds: 9, tables: 77, rows: 5, users: 13, chats: 0, messages: 0, ...files });
     await complete(20, { files: null, fileBytes: null, missingFiles: null });
     await reopen();
     await admin.getByText('Photos and files are not in this copy yet').waitFor();
@@ -173,6 +185,75 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     await reopen();
     await admin.getByText('3 photos and files could not be fetched. The next copy tries again.').waitFor();
     expect(await row('Photos and files')).toBe('40 | 37 | +3');
+  });
+
+  it('shows how it goes on a slow connection too', async () => {
+    // Every answer takes longer than the time between two questions of the page.
+    await admin.route(PAGE_DATA, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 3_600));
+      await route.continue();
+    });
+    const name = attempt(4);
+    await server('report', { state: 'running', attempt: name, step: 'reading' });
+    await reopen();
+    await step('Reading the live database');
+    await server('report', { state: 'running', attempt: name, step: 'files' });
+    await step('Fetching new photos and files');
+    await admin.unrouteAll({ behavior: 'ignoreErrors' });
+    await server('report', { ...newest, attempt: name });
+    await state('Complete copy of');
+  });
+
+  it('is not misled by an answer from before a press', async () => {
+    // With the line on the page it asks every few seconds. The first answer is held back until "Copy now" was pressed.
+    await admin.getByRole('button', { name: 'Connect another server' }).click();
+    await admin.getByTestId('connect-line').waitFor();
+    let release = () => {};
+    const pressed = new Promise<void>((resolve) => (release = resolve));
+    const held = new Promise<void>((resolve) => {
+      let first = true;
+      void admin.route(PAGE_DATA, async (route) => {
+        if (route.request().method() !== 'GET' || !first) return route.continue();
+        first = false;
+        const before = await route.fetch();
+        resolve();
+        await pressed;
+        await route.fulfill({ response: before });
+      });
+    });
+    await held;
+    await admin.getByRole('button', { name: 'Copy now' }).click();
+    await state('Waiting for the server');
+    release();
+    await admin.waitForTimeout(500);
+    expect(await admin.getByTestId('copies-state').innerText()).toBe('Waiting for the server');
+    await admin.unrouteAll({ behavior: 'ignoreErrors' });
+    await complete(3, { files: 40, fileBytes: 12_000_000, missingFiles: 0 });
+    await state('Complete copy of');
+  });
+
+  it('says which copies are on the server that is connected now', async () => {
+    const card = admin.getByRole('region', { name: 'Server', exact: true });
+    const elsewhere = () => copies().filter({ hasText: 'on a server that was connected before' });
+    expect(await elsewhere().count()).toBe(0);
+    await card.getByRole('button', { name: /^(Connect another server|Make a new line)$/ }).click();
+    const { code } = await shownCode();
+    token = String((await server('connect', { code, server: 'new.example.test' }, {})).token);
+    // Nothing is on this one, whatever the one before had.
+    await state('No copy on new.example.test yet');
+    await admin.getByText('The copies below are of a server that was connected before.').waitFor();
+    expect(await row('Accounts')).toBe('13 | — | —');
+    const all = await copies().count();
+    expect(await elsewhere().count()).toBe(all);
+    await shot(admin, '72-copies-6-another-server');
+
+    // A server tells what it has once it is connected: this one was the same one, it turns out.
+    await server('report', newest);
+    await reopen();
+    await state('Complete copy of');
+    await admin.getByText('Every table on new.example.test is the same').waitFor();
+    expect(await row('Accounts')).toBe('13 | 13 | 0');
+    expect(await elsewhere().count()).toBe(all - 1);
   });
 
   it('says when the server does not call any more', async () => {

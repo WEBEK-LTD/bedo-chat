@@ -21,8 +21,8 @@ the old database: it may read everything and write nothing. Then:
 bedo-copy now
 ```
 
-From the first complete copy on, one is taken every night (15:20 UTC, when the site is quietest).
-`bedo-copy status` shows the last ones. Running the installer again brings the programs and PostgreSQL up to date and
+From then on a copy is taken every night (15:20 UTC, when the site is quietest). `bedo-copy status` shows the last ones.
+Running the installer again brings the programs and PostgreSQL up to date and
 keeps the copies, the settings and the key.
 
 ## Connect it with the Admin Dashboard
@@ -32,7 +32,7 @@ site and a one-time code (`BEDO_CODE`) that works for 15 minutes. Run it on the 
 and connects the server. After that:
 
 - **Copy now** takes a copy within a minute, and the page shows how it goes, the last copies, and the numbers of the live
-  site next to those of the newest copy. Copies taken on the server itself are shown too.
+  site next to those of the newest copy. Copies taken on the server itself are shown too, and one is taken every night.
 - Photos and files are copied as well. Without the connection a copy has only the database, and says so.
 
 It is always the server that calls: once a minute it asks `https://bedochat.com` whether a copy is wanted. Nothing on the
@@ -52,8 +52,10 @@ A site that cannot be reached never stops a copy: the page is told afterwards.
    between its two readings, is the copy accepted.
 4. Photos and files are not in the database, but a list of them is: it is read in the same snapshot, with the size and the
    MD5 of each one. What is not on the server yet is fetched, checked by both, and kept once in `/var/lib/bedo-db/files`
-   under its MD5. One that does not arrive as it should be is not kept; the copy says how many are missing, and the next one
-   tries again. This never makes a copy of the database fail.
+   under its MD5. (A file that was uploaded in parts has no MD5, only a mark of another kind. It is checked by its size, and
+   the copy says how many there are.) One that does not arrive as it should be is not kept; the copy says how many are
+   missing, and the next one tries again. The copy of the database is in its place before this begins, so it stays complete
+   whatever happens to the photos and files, also when the server is shut down meanwhile.
 
 A copy that is cut off, refused or different is thrown away, and the earlier ones are not touched. The two newest stay as
 databases (`bedo_<date>_<time>`), and every one stays as a file for 90 days in `/var/lib/bedo-db/copies`: the `.dump`, the
@@ -81,11 +83,14 @@ signs in there, and after a refused one `bedo-copy` waits ten minutes.
 This deletes the copies on this server too. The live database at Supabase is not touched.
 
 ```bash remove
-systemctl disable --now bedo-ask.service bedo-copy.timer bedo-copy.service bedo-db.service
-rm -rf /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /home/bedo-db /usr/local/bin/bedo-copy /etc/systemd/system/bedo-db.service /etc/systemd/system/bedo-copy.service /etc/systemd/system/bedo-copy.timer /etc/systemd/system/bedo-ask.service
+for unit in bedo-ask.service bedo-copy.timer bedo-copy.service bedo-db.service; do systemctl disable --now "$unit"; done
+rm -rf /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /home/bedo-db /root/bedo-server /usr/local/bin/bedo-copy /etc/systemd/system/bedo-db.service /etc/systemd/system/bedo-copy.service /etc/systemd/system/bedo-copy.timer /etc/systemd/system/bedo-ask.service
 systemctl daemon-reload
 userdel bedo-db
 ```
+
+What the installer added to CSF after a yes stays: `5432` in `TCP_OUT` (`/etc/csf/csf.conf`) and `user:bedo-db`
+(`/etc/csf/csf.pignore`). Neither lets anybody in; take them out by hand if you like.
 
 In the old database: `drop role bedo_copy;`
 
@@ -94,5 +99,5 @@ In the old database: `drop role bedo_copy;`
 `pnpm build && bash deploy/server/test/run.sh` (Docker). On clean servers: installing, copying while people write,
 installing again, a restart, cleaning up and removing; copies that are cut off, killed, refused or changed by one letter,
 one row, one counter, one function or one right; connecting with the dashboard, the button, a site that is away; photos and
-files that arrive wrong, cut off or not at all; a server with CSF, a PostgreSQL and a website of the same name of its own;
-releases 8, 9 and 10. `test/site.mjs` plays the site there and checks every call with the rules of `packages/contracts`.
+files that arrive wrong, cut off or not at all, or while the server is shut down; a full disk; a server with CSF, a
+PostgreSQL and a website of the same name of its own; releases 8, 9 and 10. `test/site.mjs` plays the site there and checks every call with the rules of `packages/contracts`.

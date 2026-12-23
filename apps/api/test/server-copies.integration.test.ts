@@ -38,9 +38,9 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     return response.body as AdminServerCopies;
   };
-  const connect = async () => {
+  const connect = async (name = 'host.example.test') => {
     const code = (await owner.post('/v1/admin/server-copies/connect')).body.code as string;
-    const answer = await server('connect', { code, server: 'host.example.test' }, { token: null });
+    const answer = await server('connect', { code, server: name }, { token: null });
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
     token = answer.body.token;
   };
@@ -198,7 +198,7 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
         seconds: 94,
         reason: null,
       });
-      expect(now.copies).toEqual([now.newest]);
+      expect(now.copies).toEqual([{ ...now.newest, onServer: true }]);
       expect((await server('next')).body).toEqual({ wanted: false });
     });
 
@@ -299,6 +299,63 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
       expect((await server('report', { state: 'failed', attempt: '20261224_010203', finishedAt: ago(0).toISOString(), seconds: 1, reason: 'x'.repeat(501) })).status).toBe(400);
       expect((await query(ctx.ownerUrl, 'select 1 from app.server_copies')).rowCount).toBe(0);
     });
+  });
+
+  it('knows which copies are on the connected server, and never shows those of another one as its own', async () => {
+    const began = ago(9000);
+    const good = stamp(began);
+    const cut = stamp(ago(8000));
+    const tell = async () => {
+      await complete(good, ago(8900));
+      await report({ state: 'failed', attempt: cut, finishedAt: ago(7900).toISOString(), seconds: 90, reason: 'cut off' });
+    };
+    const marks = (view: AdminServerCopies) => view.copies.map((copy) => [copy.state, copy.onServer]);
+    await tell();
+    let now = await page();
+    expect(now.newest?.startedAt).toBe(began.toISOString());
+    expect(marks(now)).toEqual([
+      ['failed', true],
+      ['complete', true],
+    ]);
+
+    // Another server, with nothing on it.
+    await connect('empty.example.test');
+    now = await page();
+    expect(now.server?.name).toBe('empty.example.test');
+    expect(now.newest).toBeNull();
+    expect(marks(now)).toEqual([
+      ['failed', false],
+      ['complete', false],
+    ]);
+    // Its own first copy dies: that one is of this server.
+    await report({ state: 'running', attempt: stamp(ago(30)), step: 'reading' });
+    await server('next');
+    now = await page();
+    expect(now.newest).toBeNull();
+    expect(marks(now)).toEqual([
+      ['failed', true],
+      ['failed', false],
+      ['complete', false],
+    ]);
+
+    // The first one again: it tells what it has, as it always does once it is connected.
+    await connect();
+    expect((await page()).newest).toBeNull();
+    await tell();
+    now = await page();
+    expect(now.newest?.startedAt).toBe(began.toISOString());
+    expect(marks(now)).toEqual([
+      ['failed', false],
+      ['failed', true],
+      ['complete', true],
+    ]);
+
+    // Without a server the newest copy is the newest one that was taken.
+    now = (await owner.del('/v1/admin/server-copies/connect')).body;
+    expect(now.server).toBeNull();
+    expect(now.newest?.rows).toBe(NUMBERS.rows);
+    expect(marks(now).map(([, onServer]) => onServer)).toEqual([false, false, false]);
+    await connect();
   });
 
   it('says when the server has not called for a while', async () => {

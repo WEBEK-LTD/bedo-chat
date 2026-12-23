@@ -100,6 +100,10 @@ connect_it() { # the owner makes a code in the dashboard and types it on the ser
 ask_now() { on systemctl restart bedo-ask; } # it does so every minute by itself, and at once when it starts
 reports() { cat "$SITE/reports.log" 2> /dev/null; }
 told() { [ "$(reports | grep -c "$1")" -ge "${2:-1}" ]; } # told <text> [how often]
+remove_it() { script <<< "$(sed -n '/^```bash remove/,/^```/{//!p}' "$HERE/../README.md")"; }
+nothing_left() {
+  is "$(script <<< 'ls -d /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /run/bedo-db /root/bedo-server /usr/local/bin/bedo-copy /etc/systemd/system/*bedo* 2> /dev/null; getent passwd bedo-db; systemctl list-units --all --no-legend "bedo*"' || true)" ''
+}
 last_report() { # last_report <names>: some of the values of the newest report
   reports | tail -n 1 | node -e 'const report = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(process.argv.slice(1).map((name) => report[name]).join(" "))' "$@"
 }
@@ -238,6 +242,7 @@ END
   ask_now
   check 'the status says why the site is not asked' until_true 100 says 'answered with 502' on bedo-copy status
   check 'the dashboard has not heard of it' is "$(reports | grep -c "${first#bedo_}")" 0
+  check 'nothing can be connected meanwhile, and it says why' says 'NOT connected. copies.site.example.test answered with 502' on bedo-copy connect 7K3M-9XQD-VT2P-B6WR
   rm "$SITE/away"
   ask_now
   check 'when it is back, the dashboard hears of it' until_true 100 told "\"complete\",\"attempt\":\"${first#bedo_}\""
@@ -248,12 +253,13 @@ END
   echo 7K3M-9XQD-VT2P-B6WR > "$SITE/code"
   CODE=7K3M-9XQD-VT2P-B6WR
   check 'the line of the dashboard brings the programs up to date and connects again' says $'as they were.\nCONNECTED.' install_it
-  check 'the lines of the README remove everything' script <<< "$(sed -n '/^```bash remove/,/^```/{//!p}' "$HERE/../README.md")"
-  check 'nothing of it is left' is "$(script <<< 'ls -d /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /run/bedo-db /usr/local/bin/bedo-copy /etc/systemd/system/*bedo* 2> /dev/null; getent passwd bedo-db; systemctl list-units --all --no-legend "bedo*"' || true)" ''
+  check 'the lines of the README remove everything' remove_it
+  check 'nothing of it is left' nothing_left
   check 'the site never had to refuse what the server sent' is "$(cat "$SITE/problems.log" 2> /dev/null)" ''
 }
 
 part_cuts() { # copies that are cut off, refused or killed are never accepted, and the earlier one stays as it was
+  local name
   server 9
   install_it > "$WORK/$PART.install" 2>&1 || bad 'the installer finishes'
   check 'without the user in the old database: refused' says 'does not let this server in' on bedo-copy now
@@ -263,9 +269,12 @@ part_cuts() { # copies that are cut off, refused or killed are never accepted, a
   on rm -f /var/lib/bedo-db/refused
 
   # What the first version of bedo-copy wrote down: copies that failed had no name.
-  script <<< "cd /var/lib/bedo-db; { printf '2026-12-23T17:21:30Z\tfailed\t-\t0\t0\t0\t0\t0\t0\t91\tthe new \"database\" is\\\\not the same\n'; cat history.tsv; } > history.new; cat history.new > history.tsv; rm history.new"
+  # And a copy during which the clock of the server was set back by an hour.
+  script <<< "cd /var/lib/bedo-db; { printf '2026-12-23T17:21:30Z\tfailed\t-\t0\t0\t0\t0\t0\t0\t91\tthe new \"database\" is\\\\not the same\n'
+    printf '2026-12-23T17:31:30Z\tcomplete\tbedo_20261223_183000\t77\t5\t1\t1\t1\t100\t-3510\t-\n'; cat history.tsv; } > history.new; cat history.new > history.tsv; rm history.new"
   check 'connected with the dashboard' says 'CONNECTED' connect_it
   check 'the dashboard hears of the three copies that were not accepted before' until_true 100 told failed 3
+  check 'and of the one that ended before it began, by the clock' is "$(reports | sed -n 2p | grep -o '"state":"complete"\|"seconds":[0-9-]*' | tr '\n' ' ')" '"state":"complete" "seconds":0 '
   check 'also of one without a name' is "$(reports | head -n 1)" '{"state":"failed","attempt":"20261223_171959","finishedAt":"2026-12-23T17:21:30Z","seconds":91,"reason":"the new \"database\" is\\not the same"}'
 
   # Photos and files that do not arrive as they should be are not kept, and the copy says how many are not here.
@@ -278,9 +287,25 @@ SQL
   check 'the first copy is complete, without the photos that did not arrive' says 'NOT here: 6 more photos and files' on bedo-copy now
   check 'none of them was kept with the wrong content' is "$(store)" "1 $(old -c "select count(distinct metadata->>'eTag') from storage.objects where name !~ '^(wrong|cut|refused|gone)/|-(unknown|nothing)'") $(old -c "select sum(size) from (select distinct metadata->>'eTag', (metadata->>'size')::int as size from storage.objects where name !~ '^(wrong|cut|refused|gone)/|-(unknown|nothing)') o")"
   check 'the dashboard hears how many' is "$(last_report state files missingFiles)" 'complete 278 6'
+  check 'the copy says which ones were checked only by the size' on grep -qx '  Of these, 1 only by the size: files that were uploaded in parts have no MD5.' /var/lib/bedo-db/copy.log
   touch "$SITE/mended"
   check 'the next copy gets them' says 'NOT here: 3 more photos and files' on bedo-copy now
   check 'and the dashboard hears it' is "$(last_report state files missingFiles)" 'complete 281 3'
+
+  # The server is shut down while photos and files are fetched. The database was compared before that, and stays.
+  rm "$SITE/mended"
+  old -c "insert into storage.objects (bucket_id, name, metadata) values ('chat-media', 'slow/60000-g.jpg', storage.record('slow/60000-g.jpg'))"
+  on systemctl start --no-block bedo-copy
+  check 'a photo takes long to arrive' until_true 900 grep -q '^slow/' "$SITE/files.log"
+  on systemctl stop bedo-copy
+  check 'stopped meanwhile: the copy of the database is complete' is "$(on tail -n 1 /var/lib/bedo-db/history.tsv | cut -f 2,12,14)" $'complete\t281\t4'
+  check 'it is written down once' is "$(on cut -f 3 /var/lib/bedo-db/history.tsv | grep bedo_ | sort | uniq -d)" ''
+  name=$(on tail -n 1 /var/lib/bedo-db/history.tsv | cut -f 3)
+  check 'and here, as a database and as a file' is "$(copies | grep -o '[^ ]*$') $(on sh -c 'ls /var/lib/bedo-db/copies/*.dump | tail -n 1')" "$name /var/lib/bedo-db/copies/$name.dump"
+  check 'the dashboard hears that it is complete, and what is missing' is "$(last_report state files missingFiles)" 'complete 281 4'
+  check 'nothing unfinished is left' is "$(unfinished) $(on ls /var/lib/bedo-db/work | wc -l)" '0 0'
+  touch "$SITE/mended"
+  check 'the next copy gets the photo' says '282 photos and files' on bedo-copy now
   remember_copies
 
   # The connection breaks in the middle of reading: a table that is locked for a moment makes the middle long enough.
@@ -440,6 +465,8 @@ END
   check 'the site is found behind a website with its name on this server' says 'CONNECTED' connect_it
   check 'a copy with photos and files is complete' says '275 photos and files' on bedo-copy now
   check 'the dashboard hears of both copies' until_true 100 told complete 2
+  ask_now
+  check 'the status shows no error, though the first address is always the wrong one' until_true 100 says 'Dashboard: connected; care.site.example.test answered at' on bedo-copy status
   check 'the other website was not told anything' is "$(on grep -ciE 'x-bedo-copies|7K3M|POST' /root/website.log)" 0
 }
 
@@ -453,22 +480,68 @@ part_eight() { # the same on release 8, where root also has a strict umask
   check 'the first copy is complete' says 'COMPLETE' on bedo-copy now
   check 'with every photo and file' is "$(last_report state files missingFiles) $(store | cut -d ' ' -f 1,2)" 'complete 275 0 0 235'
   check 'the site never had to refuse what the server sent' is "$(cat "$SITE/problems.log" 2> /dev/null)" ''
+
+  # Somebody who got to be the user bedo-db does not get any further with what root reads and does in its folder.
+  script << 'END'
+mkdir -m 755 /srv/private
+runuser -u bedo-db -- bash << 'SH'
+cd /var/lib/bedo-db
+printf '2026-12-24T01:00:00Z\tcomplete\tbedo_20261224_005800\t1\t1\t1\t1\t1\tOLD_PORT[$(touch /srv/private/was-here)0]\t5\t-\t-\t-\t-\n' >> history.tsv
+rmdir work
+ln -s /srv/private work
+SH
+END
+  check 'a size that is no number is not worked out by root' says 'bedo_20261224_005800' on bedo-copy status
+  check 'the installer works with a link among the folders' says 'as they were' install_it
+  check 'and gives nothing outside to the user bedo-db' is "$(on stat -c '%U %a' /srv/private) $(on ls /srv/private)" 'root 755 '
+
+  # The programs of before the dashboard had no bedo-ask.
+  script <<< 'systemctl disable --quiet --now bedo-ask; rm /etc/systemd/system/bedo-ask.service; systemctl daemon-reload'
+  check 'the lines of the README remove older programs too' remove_it
+  check 'nothing of them is left' nothing_left
 }
 
-part_ten() { # the same on release 10, with the line that the dashboard shows: it installs and connects at once
+part_ten() { # the same on release 10, with the line that the dashboard shows, which installs and connects at once, and its button
   server 10
   echo 7K3M-9XQD-VT2P-B6WR > "$SITE/code"
   CODE=7K3M-9XQD-VT2P-B6WR
   check 'the installer finishes and connects the server' says 'CONNECTED' install_it
+  check 'from now on one is taken every night' is "$(on systemctl is-enabled bedo-copy.timer) $(on systemctl is-active bedo-copy.timer)" 'enabled active'
   check 'the same line a second time: the code was used already' says 'NOT connected: the site does not accept this code' install_it
   CODE=
+  on systemctl disable --quiet --now bedo-copy.timer # as on a server that an earlier version of these programs connected
   check 'the old database can be reached' says 'certificate fine' install_it
   check 'and the server is still connected' until_true 100 says 'answered at' on bedo-copy status
+  check 'with a copy every night' is "$(on systemctl is-enabled bedo-copy.timer) $(on systemctl is-active bedo-copy.timer)" 'enabled active'
   let_in
-  check 'the first copy is complete' says 'COMPLETE' on bedo-copy now
+  touch "$SITE/wanted"
+  ask_now
+  check 'the first copy, asked for in the dashboard, is complete' until_true 900 told complete
   check 'with every photo and file' is "$(last_report state files missingFiles) $(store | cut -d ' ' -f 1,2)" 'complete 275 0 0 235'
   check 'the site never had to refuse what the server sent' is "$(cat "$SITE/problems.log" 2> /dev/null)" ''
+
+  # The database on the server is stopped for a while.
+  on systemctl stop bedo-db
+  check 'without its database the server still asks the site' on systemctl is-active bedo-ask
+  touch "$SITE/wanted"
+  on runuser -u bedo-db -- bedo-copy ask > /dev/null 2>&1 || true
+  check 'a copy that is asked for meanwhile: the dashboard hears why there is none' until_true 100 told 'the new database on this server does not run'
+  on systemctl start bedo-db
+  touch "$SITE/wanted"
+  on runuser -u bedo-db -- bedo-copy ask > /dev/null 2>&1 || true
+  check 'and once it runs again the next one is complete' until_true 900 says complete on sh -c 'tail -n 1 /var/lib/bedo-db/history.tsv | cut -f 2'
+
+  # The disk is full, so the server cannot write down what it has told the site.
   on systemctl stop bedo-ask
+  on rm /var/lib/bedo-db/told
+  on ln -s /dev/full /var/lib/bedo-db/told.new
+  : > "$SITE/calls.log"
+  on systemctl start bedo-ask
+  check 'on a full disk the site is still asked' until_true 100 grep -q next "$SITE/calls.log"
+  check 'after hearing one of the three copies again, and not all of them' is "$(tr '\n' ' ' < "$SITE/calls.log")" 'report next '
+  on rm /var/lib/bedo-db/told.new
+  on systemctl stop bedo-ask
+  check 'when the server does not ask any more, the status says so' says 'does not ask the site at the moment' on bedo-copy status
   on systemd-run --quiet flock /var/lib/bedo-db/copy.lock sleep 60
   nap 0.5
   check 'a copy takes longer: the installer does not go on' says 'a copy is being taken right now' install_it

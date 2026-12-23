@@ -431,8 +431,8 @@ database with is created by
 and a function; nothing that exists is changed). Run it before publishing the site; until then the page says that it is not
 available, and everything else works as before. Then, in the dashboard: **Server copies → Connect a server**, and run the line
 that it shows on the server as root. It updates the server's programs to the version of the site and connects them. From then
-on **Copy now** takes a complete copy, photos and files included. The site needs no new environment variable: Netlify tells
-the build its commit (`COMMIT_REF`), which is how the line gets the right version.
+on **Copy now** takes a complete copy, photos and files included, and so does every night. The site needs no new environment
+variable: Netlify tells the build its commit (`COMMIT_REF`), which is how the line gets the right version.
 
 The server calls `https://bedochat.com/api/v1/internal/copies/…` once a minute, always from its side. Should the name lead to
 the server itself (cPanel has a website of that name), it goes to Netlify's address from section 3 instead, and still only

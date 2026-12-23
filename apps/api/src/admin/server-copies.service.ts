@@ -41,6 +41,9 @@ function beganAt(attempt: string): Date {
   return new Date(attempt.replace(/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)$/, '$1-$2-$3T$4:$5:$6Z'));
 }
 
+/** The database's clock, read while the lock is held: what a server tells is always later than its own connection. */
+const databaseNow = sql<Date>`clock_timestamp()`;
+
 const iso = (value: Date | string) => new Date(value).toISOString();
 const isoOrNull = (value: Date | string | null) => (value === null ? null : iso(value));
 const numberOrNull = (value: string | number | null) => (value === null ? null : Number(value));
@@ -78,11 +81,13 @@ export class ServerCopiesService {
         from app.stored_files() as stored
       `.execute(db);
       const numbers = live.rows[0]!;
+      // A copy is on the connected server when that one has told of it since it was connected.
       const copies = db
         .selectFrom('app.server_copies as c')
+        .innerJoin('app.copy_server as s', (join) => join.onTrue())
         .leftJoin('app.admin_accounts as a', 'a.id', 'c.requested_by')
         .selectAll('c')
-        .select('a.name as admin');
+        .select(['a.name as admin', sql<boolean>`coalesce(c.told_at >= s.connected_at, false)`.as('on_server')]);
       type Row = Awaited<ReturnType<typeof copies.executeTakeFirstOrThrow>>;
       const view = (row: Row): AdminServerCopy => ({
         id: String(row.id),
@@ -104,7 +109,12 @@ export class ServerCopiesService {
         reason: row.reason,
       });
       const current = await copies.where('c.state', 'in', OPEN_STATES).executeTakeFirst();
-      const newest = await copies.where('c.state', '=', 'complete').orderBy('c.started_at', 'desc').limit(1).executeTakeFirst();
+      const newest = await copies
+        .where('c.state', '=', 'complete')
+        .where((eb) => eb.or([eb('s.connected_at', 'is', null), eb('c.told_at', '>=', eb.ref('s.connected_at'))]))
+        .orderBy('c.started_at', 'desc')
+        .limit(1)
+        .executeTakeFirst();
       const ended = await copies.where('c.state', 'in', ['complete', 'failed']).orderBy('c.finished_at', 'desc').orderBy('c.id', 'desc').limit(LAST_COPIES).execute();
 
       const silentMinutes = current?.state === 'running' ? BUSY_SILENT_MINUTES : SERVER_COPY_RULES.silentAfterMinutes;
@@ -122,7 +132,7 @@ export class ServerCopiesService {
         live: { users: Number(numbers.users), chats: Number(numbers.chats), messages: Number(numbers.messages), files: Number(numbers.files), fileBytes: Number(numbers.bytes) },
         current: current ? view(current) : null,
         newest: newest ? view(newest) : null,
-        copies: ended.map(view),
+        copies: ended.map((row) => ({ ...view(row), onServer: row.on_server })),
       };
     });
   }
@@ -188,10 +198,9 @@ export class ServerCopiesService {
         await this.audit.security(trx, { subjectType: 'admin', subjectId: null, event: 'copy_server_refused', ip: info.ip, userAgent: info.userAgent, details: { reason: open ? 'wrong_code' : 'no_open_code' } });
         return false;
       }
-      const now = new Date();
       await trx
         .updateTable('app.copy_server')
-        .set({ code_hash: null, code_expires_at: null, code_by: null, token_hash: hashToken(token), name, connected_by: server.code_by, connected_at: now, last_seen_at: now })
+        .set({ code_hash: null, code_expires_at: null, code_by: null, token_hash: hashToken(token), name, connected_by: server.code_by, connected_at: databaseNow, last_seen_at: new Date() })
         .execute();
       await this.audit.system(trx, { action: 'server_copies.connected', targetType: 'admin', targetId: server.code_by, ip: info.ip, userAgent: info.userAgent, metadata: { server: name, replaced: server.name } });
       return true;
@@ -237,6 +246,7 @@ export class ServerCopiesService {
         state: report.state,
         step: null,
         finished_at: finishedAt,
+        told_at: databaseNow,
         seconds: report.seconds,
         ...(report.state === 'complete'
           ? {
@@ -307,7 +317,7 @@ export class ServerCopiesService {
   }
 
   private async endOpen(db: Kysely<Database>, states: ReadonlyArray<(typeof OPEN_STATES)[number]>, reason: string): Promise<void> {
-    await db.updateTable('app.server_copies').set({ state: 'failed', step: null, finished_at: new Date(), reason }).where('state', 'in', states).execute();
+    await db.updateTable('app.server_copies').set({ state: 'failed', step: null, finished_at: new Date(), told_at: databaseNow, reason }).where('state', 'in', states).execute();
   }
 
   /** The site is deployed before the database update is run: until then this does not exist yet. */

@@ -65,6 +65,9 @@ create table app.server_copies (
   missing_files   bigint check (missing_files >= 0),
   seconds         integer check (seconds >= 0),
   reason          text check (length(reason) between 1 and 500),
+  -- When the site last heard how it ended. A server tells its last copies again once it is connected, so what was told
+  -- since then is on the connected server, and the rest is of a server that was connected before.
+  told_at         timestamptz,
   constraint server_copies_begun check (state in ('waiting', 'failed') or (attempt is not null and started_at is not null)),
   constraint server_copies_ended check ((finished_at is not null) = (state in ('complete', 'failed'))),
   constraint server_copies_reason check ((reason is not null) = (state = 'failed'))
@@ -117,5 +120,5 @@ grant select on app.copy_server to bedo_runtime;
 grant update (code_hash, code_expires_at, code_by, token_hash, name, connected_by, connected_at, last_seen_at) on app.copy_server to bedo_runtime;
 grant select, insert on app.server_copies to bedo_runtime;
 grant update (state, attempt, started_at, finished_at, step, table_count, row_count, user_count, chat_count, message_count,
-  file_count, file_bytes, missing_files, seconds, reason) on app.server_copies to bedo_runtime;
+  file_count, file_bytes, missing_files, seconds, reason, told_at) on app.server_copies to bedo_runtime;
 grant execute on function app.stored_files() to bedo_runtime;

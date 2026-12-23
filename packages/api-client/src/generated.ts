@@ -4566,6 +4566,7 @@ export type AdminServerCopiesCopiesItem = {
   seconds: number | null;
   /** @nullable */
   reason: string | null;
+  onServer: boolean;
 };
 
 export interface AdminServerCopies {

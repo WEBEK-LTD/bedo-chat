@@ -83,7 +83,7 @@ if [ -z "$FILES" ]; then
   [ -n "$FILES" ] || stop "not enough free space: $WANTED_MB MB are needed in /var/lib or /home."
 elif [ -e "$FILES/copy.lock" ]; then
   # Held to the end of this installer, so that no copy begins meanwhile. Asking the site takes it too, for a moment.
-  exec 8>> "$FILES/copy.lock"
+  exec 8< "$FILES/copy.lock"
   flock -w 45 8 || stop 'a copy is being taken right now. Run this again in a few minutes.'
 fi
 [ "$(free_mb /opt)" -ge 300 ] || stop 'less than 300 MB are free in /opt.'
@@ -146,8 +146,9 @@ fi
 step '3/6 A system user, folders and settings of its own'
 id bedo-db > /dev/null 2>&1 || useradd --system --user-group --home-dir "$FILES" --no-create-home --shell /sbin/nologin --comment 'Bedo Family database' bedo-db
 install -d -o root -g bedo-db -m 0750 "$CONFIG"
-install -d -o bedo-db -g bedo-db -m 0700 "$FILES" "$FILES/copies" "$FILES/files" "$FILES/work"
-[ -e "$FILES/copy.log" ] || install -o bedo-db -g bedo-db -m 0600 /dev/null "$FILES/copy.log"
+install -d -o bedo-db -g bedo-db -m 0700 "$FILES"
+# As this user itself, so that root never follows a link that somebody put in there.
+as_bedo sh -c 'umask 077 && cd "$0" && mkdir -p copies files work && touch copy.log' "$FILES"
 install -d -m 0755 "$PROGRAM/bin" "$PROGRAM/share"
 install -m 0755 "$HERE/bedo-copy" "$PROGRAM/bin/bedo-copy"
 install -m 0644 "$HERE/compare.sql" "$HERE/counters.sql" "$HERE/read-old.sql" "$PROGRAM/share/"
@@ -171,8 +172,8 @@ if [ ! -s "$FILES/data/PG_VERSION" ]; then
   rm -rf "$FILES/data" "$FILES/data.new"
   as_bedo "$PROGRAM/pgsql/bin/initdb" -D "$FILES/data.new" -U postgres --encoding=UTF8 --locale=C.UTF-8 --locale-provider=icu \
     --icu-locale=en-US --data-checksums --auth=peer > /dev/null
-  rm -f "$FILES"/data.new/{postgresql,pg_hba,pg_ident}.conf # the ones in $CONFIG are used
-  mv "$FILES/data.new" "$FILES/data"
+  as_bedo rm -f "$FILES"/data.new/{postgresql,pg_hba,pg_ident}.conf # the ones in $CONFIG are used
+  as_bedo mv "$FILES/data.new" "$FILES/data"
 fi
 [ "$(cat "$FILES/data/PG_VERSION")" = 17 ] || stop "$FILES/data belongs to another version of PostgreSQL."
 systemctl enable --quiet bedo-db.service
@@ -278,7 +279,8 @@ case $OLD_USER in *.*) ! milliseconds_to "db.${OLD_USER#*.}.supabase.co" 5432 > 
 panel=none
 [ ! -r /usr/local/cpanel/version ] || panel="cPanel $(cat /usr/local/cpanel/version)"
 
-if [ -s "$CONFIG/site.token" ]; then
+if [ -s "$CONFIG/site.token" ]; then # connected with the dashboard
+  systemctl enable --quiet --now bedo-copy.timer
   systemctl enable --quiet bedo-ask.service
   systemctl restart bedo-ask.service # the new program
 fi

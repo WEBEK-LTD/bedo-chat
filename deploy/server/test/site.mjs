@@ -6,9 +6,10 @@
 //
 // The folder has the certificate and one folder for every test, named like the first part of the address it is called by.
 // A test talks to it with files in there. It writes: code (the code that is open now), wanted (a copy is asked for), away
-// (the site is down), mended (every file is as it should be). It reads: token, calls.log, reports.log and problems.log.
+// (the site is down), mended (every file is as it should be). It reads: token, calls.log, files.log, reports.log and
+// problems.log.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import path from 'node:path';
 import {
@@ -55,6 +56,7 @@ const server = createServer({ cert: readFileSync(path.join(root, 'site.crt')), k
       if (name.startsWith('wrong/')) return void response.writeHead(200, head).end(Buffer.alloc(right.length, 'x'));
       if (name.startsWith('cut/')) return void response.writeHead(200, head).write(right.subarray(0, right.length / 2), () => response.destroy());
       if (name.startsWith('refused/')) return void answer(400, { statusCode: '400', error: 'InvalidJWT', message: 'jwt expired' });
+      if (name.startsWith('slow/')) return void response.writeHead(200, head).write(right.subarray(0, right.length / 2)); // the rest never comes
     }
     if (name.startsWith('busy/') && first) return void response.writeHead(503).end();
     return void response.writeHead(200, head).end(right);
@@ -82,7 +84,8 @@ const server = createServer({ cert: readFileSync(path.join(root, 'site.crt')), k
     const report = understand(copyServerReportBodySchema, body);
     if (!report) return refuse(400, 'VALIDATION_FAILED');
     note('reports.log', JSON.stringify(report));
-    if (report.state === 'running') rmSync(path.join(test, 'wanted'), { force: true });
+    // The copy that begins is the one that was asked for; so is one of which only the end is heard, if it ended after that.
+    if (there('wanted') && (report.state === 'running' || new Date(report.finishedAt).getTime() + 1000 > statSync(path.join(test, 'wanted')).mtimeMs)) rmSync(path.join(test, 'wanted'));
     return answer(200, { ok: true });
   }
   if (route === 'files') {

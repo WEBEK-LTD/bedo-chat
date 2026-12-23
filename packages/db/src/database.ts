@@ -178,6 +178,7 @@ export interface ServerCopiesTable {
   missing_files: ColumnType<string | null, number | null | undefined, number | null>;
   seconds: number | null;
   reason: string | null;
+  told_at: Date | null;
 }
 
 export interface OtpSettingsTable {
