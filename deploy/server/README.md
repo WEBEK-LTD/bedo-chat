@@ -1,8 +1,9 @@
 # The database on a server of your own
 
 `install.sh` gives a cPanel/WHM server (CloudLinux, AlmaLinux, Rocky Linux or Red Hat 8, 9 or 10) a PostgreSQL 17 of its
-own for Bedo Family, and `bedo-copy` fills it with complete, checked copies of the live database at Supabase. The site
-keeps using the old database all the time: nothing here changes it. See D-71 in `docs/DECISIONS.md`.
+own for Bedo Family, and `bedo-copy` fills it with complete, checked copies of the live database, photos and files at
+Supabase: every night, and whenever the button in the Admin Dashboard is pressed. The site keeps using the old database all
+the time: nothing here changes it. See D-71 and D-72 in `docs/DECISIONS.md`.
 
 ## Install
 
@@ -24,6 +25,22 @@ From the first complete copy on, one is taken every night (15:20 UTC, when the s
 `bedo-copy status` shows the last ones. Running the installer again brings the programs and PostgreSQL up to date and
 keeps the copies, the settings and the key.
 
+## Connect it with the Admin Dashboard
+
+Admin Dashboard → **Server copies** → **Connect a server** (Super Admin only) shows the line above with the commit of the
+site and a one-time code (`BEDO_CODE`) that works for 15 minutes. Run it on the server: it brings the programs up to date
+and connects the server. After that:
+
+- **Copy now** takes a copy within a minute, and the page shows how it goes, the last copies, and the numbers of the live
+  site next to those of the newest copy. Copies taken on the server itself are shown too.
+- Photos and files are copied as well. Without the connection a copy has only the database, and says so.
+
+It is always the server that calls: once a minute it asks `https://bedochat.com` whether a copy is wanted. Nothing on the
+server is opened for this, and the site cannot reach it. The code becomes a token of the server's own
+(`/etc/bedo-db/site.token`; the site keeps only its hash). With it the server can ask, report, and get links to photos and
+files that work for ten minutes; it can change nothing on the site. **Disconnect** on the page makes it worthless at once.
+A site that cannot be reached never stops a copy: the page is told afterwards.
+
 ## What a copy is
 
 1. One read-only snapshot of the old database is opened. `pg_dump` reads it, and `compare.sql` describes it: the number of
@@ -34,18 +51,24 @@ keeps the copies, the settings and the key.
 3. `compare.sql` describes that one too. Only when both answers are the same, line by line, and every counter stands
    between its two readings, is the copy accepted.
 
+4. Photos and files are not in the database, but a list of them is: it is read in the same snapshot, with the size and the
+   MD5 of each one. What is not on the server yet is fetched, checked by both, and kept once in `/var/lib/bedo-db/files`
+   under its MD5. One that does not arrive as it should be is not kept; the copy says how many are missing, and the next one
+   tries again. This never makes a copy of the database fail.
+
 A copy that is cut off, refused or different is thrown away, and the earlier ones are not touched. The two newest stay as
-databases (`bedo_<date>_<time>`), and every one stays as a file for 90 days in `/var/lib/bedo-db/copies`: the `.dump`, and
-the `.txt` it was compared by. Photos and other files are not in the database and are not part of a copy yet.
+databases (`bedo_<date>_<time>`), and every one stays as a file for 90 days in `/var/lib/bedo-db/copies`: the `.dump`, the
+`.txt` it was compared by, and the `.files`, the list of photos and files (size, MD5, bucket and name, and Supabase's whole
+record of it). A photo or file is deleted only when none of the kept lists has it any more.
 
 ## What it touches
 
 | Where | What |
 | --- | --- |
 | `/opt/bedo-db` | PostgreSQL 17 from postgresql.org (only packages signed by the project's key, which is in this folder) and the programs. Not installed through the package manager: no `/usr/bin/psql`, nothing for cPanel to find or update |
-| `/etc/bedo-db` | settings; the password for the old database, made on the server (`old-database.pass`, 0600) |
-| `/var/lib/bedo-db` | the databases, the copies and the log (in `/home` when `/var` has less than 5 GB free) |
-| `/etc/systemd/system/bedo-*` | `bedo-db` (the database), `bedo-copy` (one copy), `bedo-copy.timer` (every night) |
+| `/etc/bedo-db` | settings; the password for the old database, made on the server (`old-database.pass`, 0600); the token for the site (`site.token`, 0640) |
+| `/var/lib/bedo-db` | the databases, the copies, the photos and files, and the log (in `/home` when `/var` has less than 5 GB free) |
+| `/etc/systemd/system/bedo-*` | `bedo-db` (the database), `bedo-copy` (one copy), `bedo-copy.timer` (every night), `bedo-ask` (asks the site every minute; only once connected) |
 | `/usr/local/bin/bedo-copy` | a link to the command |
 | CSF, only if the server has it and only after a yes | `5432` in `TCP_OUT` (for going out), `user:bedo-db` in `csf.pignore`; both files are kept with the ending `.before-bedo-db` |
 | the system's packages | only what is missing of `cpio`, `diffutils`, `libicu` and the like |
@@ -71,4 +94,6 @@ In the old database: `drop role bedo_copy;`
 
 `pnpm build && bash deploy/server/test/run.sh` (Docker). On clean servers: installing, copying while people write,
 installing again, a restart, cleaning up and removing; copies that are cut off, killed, refused or changed by one letter,
-one row, one counter, one function or one right; a server with CSF and a PostgreSQL of its own; releases 8, 9 and 10.
+one row, one counter, one function or one right; connecting with the dashboard, the button, a site that is away; photos and
+files that arrive wrong, cut off or not at all; a server with CSF, a PostgreSQL and a website of the same name of its own;
+releases 8, 9 and 10. `test/site.mjs` plays the site there and checks every call with the rules of `packages/contracts`.

@@ -100,13 +100,14 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     await admin.getByRole('button', { name: 'Connect a server' }).click();
     const line = await admin.getByTestId('connect-line').innerText();
     // On Netlify the build knows its commit, and the line installs the server's programs of that commit too.
-    expect(line).toMatch(/^(bedo-copy connect|mkdir -p .+\/bedo-chat\/tar\.gz\/[0-9a-f]{40} \| .+\/install\.sh) ([0-9A-Z]{4}-){3}[0-9A-Z]{4}$/);
+    const code = /(?:^bedo-copy connect |^mkdir -p .+\/bedo-chat\/tar\.gz\/[0-9a-f]{40} \| .+ BEDO_CODE=)((?:[0-9A-Z]{4}-){3}[0-9A-Z]{4})(?: bash \/root\/bedo-server\/install\.sh)?$/.exec(line)?.[1];
+    expect(code, line).toBeDefined();
     await admin.getByRole('button', { name: 'Copy the line' }).click();
     await admin.getByRole('button', { name: 'Copied' }).waitFor();
     expect(await admin.evaluate(() => navigator.clipboard.readText())).toBe(line);
     await shot(admin, '72-copies-1-connect');
 
-    token = String((await server('connect', { code: line.split(' ').at(-1), server: 'host.example.test' }, {})).token);
+    token = String((await server('connect', { code, server: 'host.example.test' }, {})).token);
     // The page notices it by itself, and the line, which works only once, is gone.
     await admin.getByTestId('server-name').getByText('host.example.test').waitFor();
     await admin.getByTestId('connect-line').waitFor({ state: 'detached' });

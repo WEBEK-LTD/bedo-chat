@@ -75,7 +75,7 @@ test_values() { # the test's old database and its site, in place of the real one
 install_it() { # install_it [docker options]: what the owner does; with CODE it connects the server too
   local values
   mapfile -t values < <(test_values)
-  docker exec "${values[@]}" "$@" "$SERVER" bash -c "umask ${MASK:-022}; exec bash /root/bedo-server/install.sh ${CODE:-}"
+  docker exec "${values[@]}" "$@" -e "BEDO_CODE=${CODE:-}" "$SERVER" bash -c "umask ${MASK:-022}; exec bash /root/bedo-server/install.sh"
 }
 let_in() { # the owner's file, with the lines of this server: the read-only user in the old database
   local lines name="bedo_copy.$PART"

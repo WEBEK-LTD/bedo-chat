@@ -418,10 +418,22 @@ Signing in needs the site (section 2) and migration `20261006180000` (section 1)
   errors on `/`, `/login`, `/admin` and `/admin/login`.
 - Netlify → Logs → Functions shows the API's request logs (no passwords, codes or keys).
 
-## 6. Copies on a server of your own (D-71)
+## 6. Copies on a server of your own (D-71, D-72)
 
 Supabase's free plan makes no backups. `deploy/server` puts a PostgreSQL on a cPanel/WHM server of the owner's and takes a
 complete, compared copy of the live database every night; the site keeps using Supabase and notices nothing. Installing it,
 what it touches and how to remove it: [`deploy/server/README.md`](../deploy/server/README.md). The user it reads the live
 database with is created by
 [`docs/owner-sql/new-server-read-only-user.sql`](owner-sql/new-server-read-only-user.sql) and may write nothing.
+
+**The page "Server copies" in the Admin Dashboard (D-72).** Its database update is
+[`docs/owner-sql/update-20261224120000-server-copies.sql`](owner-sql/update-20261224120000-server-copies.sql) (two new tables
+and a function; nothing that exists is changed). Run it before publishing the site; until then the page says that it is not
+available, and everything else works as before. Then, in the dashboard: **Server copies → Connect a server**, and run the line
+that it shows on the server as root. It updates the server's programs to the version of the site and connects them. From then
+on **Copy now** takes a complete copy, photos and files included. The site needs no new environment variable: Netlify tells
+the build its commit (`COMMIT_REF`), which is how the line gets the right version.
+
+The server calls `https://bedochat.com/api/v1/internal/copies/…` once a minute, always from its side. Should the name lead to
+the server itself (cPanel has a website of that name), it goes to Netlify's address from section 3 instead, and still only
+accepts the certificate of bedochat.com.

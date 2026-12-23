@@ -372,7 +372,7 @@ now() {
 }
 
 connect() {
-  local code=${1:-} answer status=0
+  local code=${1:-${BEDO_CODE:-}} answer status=0
   as_root
   if [ -z "$code" ] && [ -t 0 ]; then
     read -r -p "The code from the Admin Dashboard (Server copies, Connect a server): " code

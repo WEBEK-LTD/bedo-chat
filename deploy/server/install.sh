@@ -1,9 +1,10 @@
 #!/bin/bash
 # Bedo Family on this server: a PostgreSQL database of its own, and complete, checked copies of the site's database in it.
 #
-#   bash install.sh [CODE]    as root (WHM -> Terminal). It can run again at any time: it brings the programs up to date
-#                             and keeps the copies, the settings and this server's key. With the code that the Admin
-#                             Dashboard shows (Server copies -> Connect a server) it connects this server as well.
+#   bash install.sh     as root (WHM -> Terminal). It can run again at any time: it brings the programs up to date and
+#                       keeps the copies, the settings and this server's key. The line that the Admin Dashboard shows
+#                       (Server copies -> Connect a server) gives it a one-time code too (BEDO_CODE), and then it also
+#                       connects this server.
 #
 # Everything lives in folders of its own (/opt/bedo-db, /etc/bedo-db, /var/lib/bedo-db) and works as a system user of its
 # own, and the database has no network port. cPanel, the websites, MySQL and any other PostgreSQL are not touched. The
@@ -12,7 +13,6 @@ set -Eeuo pipefail
 trap 'echo "STOPPED in line $LINENO: $BASH_COMMAND" >&2' ERR
 umask 022 # some servers give root a stricter one, and then bedo-db could not open its own programs
 
-CODE=${1:-}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROGRAM=/opt/bedo-db
 CONFIG=/etc/bedo-db
@@ -285,8 +285,8 @@ fi
 exec 8>&- # copies may begin again
 if grep -q "$(printf '\tcomplete\t')" "$FILES/history.tsv" 2> /dev/null; then
   printf '\nThe programs on this server are up to date. The copies, the settings and the key are as they were.\n'
-  if [ -n "$CODE" ]; then
-    "$PROGRAM/bin/bedo-copy" connect "$CODE" || exit 1
+  if [ -n "${BEDO_CODE:-}" ]; then
+    "$PROGRAM/bin/bedo-copy" connect || exit 1
   elif [ ! -s "$CONFIG/site.token" ]; then
     printf '%s\n' 'Next: open "Server copies" in the Admin Dashboard, press "Connect a server" and run the line that it shows in this window.'
   fi
@@ -306,7 +306,7 @@ $(cat "$CONFIG/old-database.key")
 ------------------------------------------------------------------------
 Nothing in these lines is secret: the password itself never leaves this server.
 END
-if [ -n "$CODE" ]; then
+if [ -n "${BEDO_CODE:-}" ]; then
   echo
-  "$PROGRAM/bin/bedo-copy" connect "$CODE" || exit 1
+  "$PROGRAM/bin/bedo-copy" connect || exit 1
 fi

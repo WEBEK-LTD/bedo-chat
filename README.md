@@ -12,7 +12,7 @@ the apps' own notifications through APNs and Firebase). Inside the chat interfac
 devices, 2-Step Verification, notifications and account deletion requests. Admins sign in with their phone number, a
 password and an authenticator app (D-34) and manage users, reports, groups and channels, broadcasts, the academy phone
 list, deletion requests, 2-Step resets, permissions, stickers and GIFs, the WhatsApp settings, the store review account
-and test accounts, with site monitoring. Every identity, account, security and admin action is kept in an append-only
+and test accounts, with site monitoring and copies of everything on a server of the owner's (D-72). Every identity, account, security and admin action is kept in an append-only
 history. The whole system is one Netlify site plus Supabase: the API runs inside the website's server functions at
 `/api`; the Android and iPhone apps show that site (`apps/android`, `apps/ios`, `docs/APPS.md`). Phase reports:
 `docs/PHASE-*-REPORT.md`; the latest is [`docs/PHASE-16-REPORT.md`](docs/PHASE-16-REPORT.md).
@@ -33,7 +33,7 @@ history. The whole system is one Netlify site plus Supabase: the API runs inside
 | `packages/e2e` | Browser tests of the built site (web app, Admin Dashboard and API) against real Postgres (`pnpm e2e`) |
 | `supabase/migrations` | SQL migrations (Supabase file naming), applied by `@bedo/db` |
 | `scripts` | Repository checks: allowed web routes, client-bundle secret guard, one-site and CSP tests |
-| `deploy/server` | A PostgreSQL on a server of the owner's own and checked copies of the live database in it (D-71) |
+| `deploy/server` | A PostgreSQL on a server of the owner's own and checked copies of the live database, photos and files in it (D-71, D-72) |
 | `docs` | Decision log, phase reports, the deployment guide and the apps guide (`docs/APPS.md`) |
 
 ## Prerequisites

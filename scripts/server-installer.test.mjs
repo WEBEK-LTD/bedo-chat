@@ -144,11 +144,10 @@ test('the server calls the live site, and never gives its token to a command lin
 test('the line that the dashboard shows is the one of the README, with the commit and the code in it', () => {
   const readme = /```bash\n(mkdir .*)\n```/.exec(read('README.md'))?.[1];
   assert.ok(readme);
-  assert.equal(connectLine('7K3M-9XQD-VT2P-B6WR', 'COMMIT'), `${readme} 7K3M-9XQD-VT2P-B6WR`);
+  assert.equal(connectLine('7K3M-9XQD-VT2P-B6WR', 'COMMIT'), readme.replace('&& bash', '&& BEDO_CODE=7K3M-9XQD-VT2P-B6WR bash'));
   assert.equal(connectLine('7K3M-9XQD-VT2P-B6WR', ''), 'bedo-copy connect 7K3M-9XQD-VT2P-B6WR');
   // The build gets the commit from Netlify through turbo, which hides variables that are not listed.
-  const { tasks } = JSON.parse(readFileSync(new URL('../turbo.json', import.meta.url), 'utf8'));
-  assert.ok(tasks['@bedo/admin#build'].passThroughEnv.includes('COMMIT_REF'));
+  assert.ok(JSON.parse(readFileSync(new URL('../turbo.json', import.meta.url), 'utf8')).globalPassThroughEnv.includes('COMMIT_REF'));
   assert.match(readFileSync(new URL('../apps/admin/next.config.ts', import.meta.url), 'utf8'), /BEDO_COMMIT: .*process\.env\.COMMIT_REF/);
 });
 
