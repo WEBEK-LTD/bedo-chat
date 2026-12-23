@@ -72,8 +72,8 @@ let_in() { # the owner's file, with the lines of this server: the read-only user
 }
 copies() { new -d postgres -c "select string_agg(datname, ' ' order by datname) from pg_database where datname ~ '^bedo_[0-9]{8}_'"; }
 unfinished() { new -d postgres -c "select count(*) from pg_database where datname ~ '^bedo_new_'"; }
-same_as_text() { # same_as_text <name>: a kept database still is what its text file says
-  is "$(new -d "$1" -f /opt/bedo-db/share/compare.sql)" "$(on cat "/var/lib/bedo-db/copies/$1.txt")"
+same_as_text() { # same_as_text <names>: the newest of these databases still is what its text file says
+  is "$(new -d "${1##* }" -f /opt/bedo-db/share/compare.sql -f /opt/bedo-db/share/counters.sql)" "$(on cat "/var/lib/bedo-db/copies/${1##* }.txt")"
 }
 
 # --- the parts ---------------------------------------------------------------------------------------------------------
@@ -102,11 +102,12 @@ done
 echo 'refused every time'
 END
 
-  # People write, edit and delete while three more copies are taken.
+  # People write, edit and delete while three more copies are taken, and the site counts its checks.
   (while [ ! -e "$WORK/$PART.quiet" ]; do
     old -c "with c as (select id from app.conversations order by random() limit 1), n as (update app.conversations set last_seq = last_seq + 1 where id = (select id from c) returning id, last_seq)
       insert into app.messages (id, conversation_id, seq, sender_id, client_id, text) select overlay(lpad(to_hex((extract(epoch from clock_timestamp()) * 1000)::bigint), 12, '0') || md5(random()::text) placing '7' from 13 for 1)::char(32)::uuid, id, last_seq, (select id from app.users order by phone limit 1), gen_random_uuid(), 'أثناء النقل ' || last_seq from n" \
-      -c "update app.users set bio = 'تعديل ' || random() where id = (select id from app.users order by random() limit 1)" -c "delete from app.site_checks where id = (select min(id) from app.site_checks)" > /dev/null 2>> "$WORK/$PART.writer" || echo refused >> "$WORK/$PART.writer"
+      -c "update app.users set bio = 'تعديل ' || random() where id = (select id from app.users order by random() limit 1)" -c "delete from app.site_checks where id = (select min(id) from app.site_checks)" \
+      -c "insert into app.site_checks (kind, ok, database_ms) values ('heartbeat', true, 1)" > /dev/null 2>> "$WORK/$PART.writer" || echo refused >> "$WORK/$PART.writer"
   done) &
   writer=$!
   for number in 2 3 4; do check "copy $number, taken while people write, is complete" says 'COMPLETE' on bedo-copy now; done
@@ -114,10 +115,12 @@ END
   wait "$writer"
   check 'the writing was never disturbed' is "$(cat "$WORK/$PART.writer")" ''
   check 'people wrote while it was copied' test "$(old -c "select count(*) from app.messages where text like 'أثناء%'")" -gt 10
+  check 'and the counters moved' test "$(old -c 'select last_value from app.site_checks_id_seq')" -gt 43224
   names=$(copies)
   check 'the two newest copies stay as databases' is "$(wc -w <<< "$names")" 2
   check 'every copy stays as a file' is "$(on sh -c 'ls /var/lib/bedo-db/copies/*.dump | wc -l')" 4
-  check 'a kept database is what its text file says' same_as_text "${names#* }"
+  check 'a kept database is what its text file says' same_as_text "$names"
+  check 'no counter in it is behind its rows' is "$(new -d "${names#* }" -c 'select last_value >= (select max(id) from app.site_checks) from app.site_checks_id_seq')" t
 
   key=$(on bedo-copy key)
   check 'the installer can run again' install_it
@@ -152,7 +155,7 @@ set -e
 createdb -T template0 -E UTF8 --locale=C.UTF-8 --locale-provider=icu --icu-locale=en-US by_hand
 psql -qAtd by_hand -c 'create schema extensions' -c 'create extension citext schema extensions' -c 'create extension pg_trgm schema extensions' -c 'create extension pgcrypto schema extensions'
 pg_restore --exit-on-error -d by_hand "$1"
-[ "$(psql -X -qAt -d by_hand -f /opt/bedo-db/share/compare.sql)" = "$(cat "${1%.dump}.txt")" ]
+[ "$(psql -X -qAt -d by_hand -f /opt/bedo-db/share/compare.sql -f /opt/bedo-db/share/counters.sql)" = "$(cat "${1%.dump}.txt")" ]
 dropdb by_hand
 END
   check 'status shows the copies' says 'complete' on bedo-copy status
@@ -204,9 +207,8 @@ part_cuts() { # copies that are cut off, refused or different are never accepted
   check 'and cleaned up what was left' is "$(unfinished) $(on ls /var/lib/bedo-db/work | wc -l)" '0 0'
   first=$(copies)
   sum=$(on sh -c 'sha256sum /var/lib/bedo-db/copies/*')
-  same_as_text() { is "$(new -d "${1##* }" -f /opt/bedo-db/share/compare.sql)" "$(on cat "/var/lib/bedo-db/copies/${1##* }.txt")"; }
 
-  # One value, one row, one function or one right is different in the new database.
+  # One value, one row, one counter, one function or one right is different in the new database.
   on mv /opt/bedo-db/pgsql/bin/pg_restore /opt/bedo-db/pgsql/bin/pg_restore.real
   while IFS='|' read -r what where change; do
     script "$change" << 'END'
@@ -217,12 +219,13 @@ SH
 chmod +x /opt/bedo-db/pgsql/bin/pg_restore
 END
     answer=$(on bedo-copy now 2>&1 || true)
-    check "$what: not accepted" is "$([[ $answer == *'not the same as the old one'* && $answer == *"$where"* ]] && echo found || echo "$answer")" found
+    check "$what: not accepted" is "$([[ $answer == *'NOT accepted'* && $answer == *"$where"* ]] && echo found || echo "$answer")" found
   done << 'END'
 one letter of one message|> table app.messages|update app.messages set text = text || '.' where id = (select min(id::text)::uuid from app.messages)
 one message missing|> table app.messages|delete from app.messages where id = (select max(id::text)::uuid from app.messages)
 the names of two people swapped|> table app.users|update app.users u set name = other.name from (values ('+61400000001', '+61400000002'), ('+61400000002', '+61400000001')) pair(one, two) join app.users other on other.phone = pair.two where u.phone = pair.one
-a counter|> sequence app.site_checks_id_seq|select setval('app.site_checks_id_seq', 1)
+a counter that is behind|the counter app.site_checks_id_seq is at 43213 and has to be between 43214 and 43214|select setval('app.site_checks_id_seq', 43213)
+a counter that is ahead|the counter app.audit_log_id_seq is at 9 and has to be between 0 and 0|select setval('app.audit_log_id_seq', 9)
 a function|> functions|create or replace function app.message_partition_bound(month_start date) returns uuid language sql immutable as 'select null::uuid'
 a right|> rights|grant delete on app.messages to bedo_runtime
 a missing index|> indexes|drop index app.users_username_key

@@ -61,11 +61,22 @@ after() { # after <mark> <text>: what the text says behind the mark
   sed -E 's/^[[:space:]]+//' <<< "${2##*"$1"}"
 }
 
+counters_out_of_place() { # what counters.sql said of the old database before and after the reading, and of the new one
+  awk '{ given = $3 - ($4 == "true" ? 0 : 1) }
+    FILENAME == ARGV[1] { least[$2] = given; next }
+    FILENAME == ARGV[2] { most[$2] = given; next }
+    { seen[$2] }
+    !($2 in least && $2 in most && given >= least[$2] && given <= most[$2]) {
+      printf "  the counter %s is at %d and has to be between %d and %d\n", $2, given, least[$2], most[$2]
+    }
+    END { for (name in most) if (!(name in seen)) printf "  the counter %s is missing\n", name }' "$@"
+}
+
 read_old_database() {
   local problem
-  if psql "$OLD" -X -qAt -v compare="$PROGRAM/share/compare.sql" -v answer="$WORK/old.txt" \
-    -v extensions="$WORK/extensions.txt" -f "$PROGRAM/share/read-old.sql" > /dev/null 2> "$WORK/errors.txt" &&
-    [ -e "$WORK/copy.complete" ]; then
+  if psql "$OLD" -X -qAt -v compare="$PROGRAM/share/compare.sql" -v answer="$WORK/old.txt" -v extensions="$WORK/extensions.txt" \
+    -v counters="$PROGRAM/share/counters.sql" -v before="$WORK/before.txt" -v after="$WORK/after.txt" \
+    -f "$PROGRAM/share/read-old.sql" > /dev/null 2> "$WORK/errors.txt" && [ -e "$WORK/copy.complete" ]; then
     return
   fi
   problem=$(first_error "$WORK/errors.txt")
@@ -81,7 +92,7 @@ read_old_database() {
 }
 
 run() {
-  local name new extension free tables rows bytes other
+  local name new extension free tables rows bytes other wrong
   [ "$(id -un)" = bedo-db ] || { echo "The system starts this one. Use: bedo-copy now" >&2; exit 1; }
   umask 077
   exec 9> "$FILES/copy.lock"
@@ -125,11 +136,17 @@ run() {
 
   say '3/3 Comparing every table with the old database, value for value'
   REASON='it was stopped while the two were compared'
-  here -d "$new" -f "$PROGRAM/share/compare.sql" > "$WORK/new.txt" 2> "$WORK/errors.txt" ||
+  { here -d "$new" -f "$PROGRAM/share/compare.sql" > "$WORK/new.txt" &&
+    here -d "$new" -f "$PROGRAM/share/counters.sql" > "$WORK/counters.txt"; } 2> "$WORK/errors.txt" ||
     fail "the new database could not be read: $(first_error "$WORK/errors.txt")"
   if [ "$(< "$WORK/old.txt")" != "$(< "$WORK/new.txt")" ]; then
     say "$({ diff "$WORK/old.txt" "$WORK/new.txt" || true; } | head -n 20)"
     fail 'the new database is not the same as the old one'
+  fi
+  wrong=$(counters_out_of_place "$WORK/before.txt" "$WORK/after.txt" "$WORK/counters.txt")
+  if [ -n "$wrong" ] || [ ! -s "$WORK/before.txt" ]; then
+    say "${wrong:-  the old database showed no counters}"
+    fail 'a counter of the new database is out of place'
   fi
 
   REASON='it was stopped while it was put in its place'
@@ -137,7 +154,7 @@ run() {
   rows=$(awk '$1 == "table" { sum += $3 } END { print sum }' "$WORK/old.txt")
   bytes=$(stat -c %s "$WORK/copy.dump")
   mv "$WORK/copy.dump" "$FILES/copies/$name.dump"
-  mv "$WORK/old.txt" "$FILES/copies/$name.txt"
+  cat "$WORK/old.txt" "$WORK/counters.txt" > "$FILES/copies/$name.txt"
   here -d postgres -c "alter database $new rename to $name"
   DONE=yes
   remember "$(date -u +%Y-%m-%dT%H:%M:%SZ)" complete "$name" "$tables" "$rows" "$(rows_of app.users "$FILES/copies/$name.txt")" \

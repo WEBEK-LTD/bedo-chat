@@ -2,12 +2,11 @@
 -- the copy, and a copy is accepted only when both answers are the same, line by line:
 --   - every table: how many rows it has and a fingerprint of every value in them. Columns that the database computes
 --     itself (the search index of the messages) are left out: the copy computes them again from the same text
---   - every sequence
 --   - the definitions of columns, types, functions, triggers, indexes, constraints and policies, and who may do what.
 --     Brackets and spaces do not count: PostgreSQL writes "((a and b) and c)" back as "(a and b and c)". The keys that
 --     it makes itself for every month of the messages do not count either: it numbers them in the order of creation
 --   - a table of the site outside these three schemas, or a large object: the copy would miss it, so it may not exist
--- Plain SQL that any client can run. It only reads.
+-- The counters are compared by counters.sql. Plain SQL that any client can run. It only reads.
 set statement_timeout = 0;
 set lock_timeout = '10s';
 set row_security = off;
@@ -83,17 +82,13 @@ select line from (
       where a.attrelid = r.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = '') c
   where relkind in ('r', 'p') and not relispartition
   union all
-  select 2, format('sequence %I.%I ', nspname, relname) || (xpath('/table/row/line/text()', query_to_xml(format(
-      'select last_value || '' '' || is_called as line from %I.%I', nspname, relname), true, false, '')))[1]::text
-  from relations where relkind = 'S'
-  union all
-  select 3, format('%s %s %s', kind, count(*), md5(string_agg(definition, E'\n' order by definition collate "C")))
+  select 2, format('%s %s %s', kind, count(*), md5(string_agg(definition, E'\n' order by definition collate "C")))
   from (select kind, regexp_replace(definition, '[()[:space:]]+', ' ', 'g') as definition from definitions) plain group by kind
   union all
-  select 4, 'tables of the site in other schemas ' || count(*)
+  select 3, 'tables of the site in other schemas ' || count(*)
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where c.relkind in ('r', 'p') and pg_get_userbyid(c.relowner) = 'postgres' and n.nspname !~ '^pg_'
     and n.nspname not in ('app', 'audit', 'app_meta', 'extensions', 'supabase_migrations', 'information_schema')
   union all
-  select 5, 'large objects ' || count(*) from pg_largeobject_metadata
+  select 4, 'large objects ' || count(*) from pg_largeobject_metadata
 ) answer order by part, line collate "C";

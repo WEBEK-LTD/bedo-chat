@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -57,16 +59,46 @@ test('a copy has every schema of the migrations, and is compared by the same one
   // app_meta is made by the migrator (packages/db), extensions by bedo-copy itself.
   const site = [...new Set([...made, 'app_meta'])].filter((name) => name !== 'extensions').sort();
   assert.deepEqual([...read('read-old.sql').matchAll(/--schema=(\w+)/g)].map(([, name]) => name).sort(), site);
-  const compared = /where nspname in \(([^)]+)\)/.exec(read('compare.sql'))?.[1];
-  assert.deepEqual(compared?.split(',').map((name) => name.trim().replaceAll("'", '')).sort(), site);
+  for (const file of ['compare.sql', 'counters.sql']) {
+    const compared = /where (?:n\.)?nspname in \(([^)]+)\)/.exec(read(file))?.[1];
+    assert.deepEqual(compared?.split(',').map((name) => name.trim().replaceAll("'", '')).sort(), site, file);
+  }
 });
 
 test('the old database is only read: the programs of the server send it nothing else', () => {
   assert.match(read('read-old.sql'), /^begin transaction isolation level repeatable read, read only;$/m);
-  const words = `${read('read-old.sql')}\n${read('compare.sql')}`.replace(/--.*$/gm, '');
+  const words = ['read-old.sql', 'compare.sql', 'counters.sql'].map(read).join('\n').replace(/--.*$/gm, '');
   assert.doesNotMatch(words, /^\s*(insert|update|delete|truncate|drop|alter|create|grant|revoke)\b/im);
   // The copying program opens the old database in one place only.
   assert.equal(read('bedo-copy').match(/psql "\$OLD"/g)?.length, 1);
+});
+
+test('a counter of the copy has to stand between the two readings of the old one', () => {
+  const check = /^counters_out_of_place\(\) \{[\s\S]*?^\}/m.exec(read('bedo-copy'))?.[0];
+  assert.ok(check);
+  const folder = mkdtempSync(path.join(tmpdir(), 'bedo-counters-'));
+  const wrong = (...readings) => {
+    const files = readings.map((lines, index) => {
+      const file = path.join(folder, `${index}.txt`);
+      writeFileSync(file, lines.map((line) => `sequence ${line}\n`).join(''));
+      return file;
+    });
+    return execFileSync('bash', ['-c', `${check}\ncounters_out_of_place "$@"`, 'check', ...files], { encoding: 'utf8' }).trim();
+  };
+  try {
+    // The live site counts its own checks once a minute; this one moved while the first copy on the real server was read.
+    assert.equal(wrong(['app.a 106486 true', 'app.b 1 false'], ['app.a 106487 true', 'app.b 1 false'], ['app.a 106486 true', 'app.b 1 false']), '');
+    assert.equal(wrong(['app.a 5 true'], ['app.a 9 true'], ['app.a 7 true']), '');
+    assert.equal(wrong(['app.a 1 false'], ['app.a 1 true'], ['app.a 1 false']), '');
+    assert.equal(wrong(['app.a 1 false'], ['app.a 1 true'], ['app.a 1 true']), '');
+    assert.equal(wrong(['app.a 5 true'], ['app.a 9 true'], ['app.a 4 true']), 'the counter app.a is at 4 and has to be between 5 and 9');
+    assert.equal(wrong(['app.a 5 true'], ['app.a 9 true'], ['app.a 10 true']), 'the counter app.a is at 10 and has to be between 5 and 9');
+    assert.equal(wrong(['app.a 1 true'], ['app.a 1 true'], ['app.a 1 false']), 'the counter app.a is at 0 and has to be between 1 and 1');
+    assert.equal(wrong(['app.a 5 true', 'app.b 2 true'], ['app.a 5 true', 'app.b 2 true'], ['app.a 5 true']), 'the counter app.b is missing');
+    assert.match(wrong(['app.a 5 true'], ['app.a 5 true'], ['app.a 5 true', 'app.c 3 true']), /^the counter app\.c is at 3 /);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });
 
 test('the shell scripts can be read by bash', () => {

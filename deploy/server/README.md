@@ -27,10 +27,12 @@ keeps the copies, the settings and the key.
 ## What a copy is
 
 1. One read-only snapshot of the old database is opened. `pg_dump` reads it, and `compare.sql` describes it: the number of
-   rows and a fingerprint of every value of every table, every counter, and the definitions of tables, functions,
-   triggers, indexes, constraints and rights. People keep writing meanwhile; the snapshot does not move.
+   rows and a fingerprint of every value of every table, and the definitions of tables, functions, triggers, indexes,
+   constraints and rights. People keep writing meanwhile; the snapshot does not move. Only the counters that number new
+   rows do move, so `counters.sql` reads them before and after.
 2. The copy is written into a new, empty database.
-3. `compare.sql` describes that one too. Only when both answers are the same, line by line, is the copy accepted.
+3. `compare.sql` describes that one too. Only when both answers are the same, line by line, and every counter stands
+   between its two readings, is the copy accepted.
 
 A copy that is cut off, refused or different is thrown away, and the earlier ones are not touched. The two newest stay as
 databases (`bedo_<date>_<time>`), and every one stays as a file for 90 days in `/var/lib/bedo-db/copies`: the `.dump`, and
