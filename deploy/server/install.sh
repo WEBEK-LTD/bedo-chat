@@ -77,10 +77,10 @@ SITE_HOST=${BEDO_SITE_HOST:-${SITE_HOST:-bedochat.com}}
 SITE_ADDRESS=${BEDO_SITE_ADDRESS:-${SITE_ADDRESS:-75.2.60.5}}
 WANTED_MB=${BEDO_WANTED_MB:-5000}
 if [ -z "$FILES" ]; then
-  for place in /var/lib /home /opt; do
+  for place in /var/lib /home; do # never /opt: bedo-db owns this folder, and root runs the programs in /opt/bedo-db
     if [ -d "$place" ] && [ "$(free_mb "$place")" -ge "$WANTED_MB" ]; then FILES=$place/bedo-db; break; fi
   done
-  [ -n "$FILES" ] || stop "not enough free space: $WANTED_MB MB are needed in /var/lib, /home or /opt."
+  [ -n "$FILES" ] || stop "not enough free space: $WANTED_MB MB are needed in /var/lib or /home."
 elif [ -e "$FILES/copy.lock" ]; then
   # Held to the end of this installer, so that no copy begins meanwhile. Asking the site takes it too, for a moment.
   exec 8>> "$FILES/copy.lock"

@@ -196,8 +196,11 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
       await phone.getByRole('button', { name: 'Menu' }).click();
       await open(phone);
       await phone.getByRole('table').waitFor();
-      expect(await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
       expect(await phone.getByRole('table').evaluate((table) => table.parentElement!.scrollWidth - table.parentElement!.clientWidth)).toBe(0);
+      // The line for the server is long: it wraps inside its box.
+      await phone.getByRole('button', { name: /^(Connect another server|Make a new line)$/ }).click();
+      await phone.getByTestId('connect-line').waitFor();
+      expect(await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
       await shot(phone, `72-copies-5-phone-${theme}`);
     }
     await phone.close();

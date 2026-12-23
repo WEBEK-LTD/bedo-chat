@@ -50,7 +50,6 @@ A site that cannot be reached never stops a copy: the page is told afterwards.
 2. The copy is written into a new, empty database.
 3. `compare.sql` describes that one too. Only when both answers are the same, line by line, and every counter stands
    between its two readings, is the copy accepted.
-
 4. Photos and files are not in the database, but a list of them is: it is read in the same snapshot, with the size and the
    MD5 of each one. What is not on the server yet is fetched, checked by both, and kept once in `/var/lib/bedo-db/files`
    under its MD5. One that does not arrive as it should be is not kept; the copy says how many are missing, and the next one
