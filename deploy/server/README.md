@@ -59,8 +59,8 @@ signs in there, and after a refused one `bedo-copy` waits ten minutes.
 This deletes the copies on this server too. The live database at Supabase is not touched.
 
 ```bash remove
-systemctl disable --now bedo-copy.timer bedo-copy.service bedo-db.service
-rm -rf /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /home/bedo-db /usr/local/bin/bedo-copy /etc/systemd/system/bedo-db.service /etc/systemd/system/bedo-copy.service /etc/systemd/system/bedo-copy.timer
+systemctl disable --now bedo-ask.service bedo-copy.timer bedo-copy.service bedo-db.service
+rm -rf /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /home/bedo-db /usr/local/bin/bedo-copy /etc/systemd/system/bedo-db.service /etc/systemd/system/bedo-copy.service /etc/systemd/system/bedo-copy.timer /etc/systemd/system/bedo-ask.service
 systemctl daemon-reload
 userdel bedo-db
 ```

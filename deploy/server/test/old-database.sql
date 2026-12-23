@@ -22,3 +22,21 @@ insert into app.update_log (user_id, seq, kind, data)
 select u.id, n, 'message.new', jsonb_build_object('n', n, 'text', 'تحديث') from app.users u, generate_series(1, 188) n;
 insert into app.site_checks (kind, ok, database_ms, checked_at)
 select 'heartbeat', true, random() * 9, now() - n * interval '1 minute' from generate_series(1, 43214) n;
+-- Supabase's own records of the photos and files. site.mjs hands the files out; both know what they are made of. The
+-- first forty exist twice.
+create role supabase_storage_admin;
+create schema storage;
+create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner uuid, created_at timestamptz default now(),
+  updated_at timestamptz default now(), last_accessed_at timestamptz default now(), metadata jsonb, path_tokens text[] generated always as (string_to_array(name, '/')) stored,
+  version text, owner_id text, user_metadata jsonb, unique (bucket_id, name));
+alter table storage.objects enable row level security;
+create function storage.record(name text) returns jsonb language sql as $$
+  select jsonb_build_object('eTag', '"' || md5(content) || '"', 'size', octet_length(content), 'mimetype', 'image/jpeg', 'cacheControl', 'max-age=3600')
+  from (select repeat(last || e'\n', substring(last from '^\d+')::int) as content from (select substring(name from '[^/]+$') as last) l) c $$;
+insert into storage.objects (bucket_id, name, metadata)
+select bucket, name, storage.record(name) from (
+  select 'chat-media' as bucket, format('%s/%s-photo.jpg', md5(n::text), n * n) as name from generate_series(1, 230) n
+  union all select 'profile-photos', format('%s/%s-photo.jpg', n, n * n) from generate_series(1, 40) n
+  union all select 'stickers', format('pack/%s-sticker.webp', n) from generate_series(1, 5) n) files;
+alter schema storage owner to supabase_storage_admin;
+alter table storage.objects owner to supabase_storage_admin;

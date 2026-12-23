@@ -82,9 +82,7 @@ export class ServerCopiesService {
         .selectFrom('app.server_copies as c')
         .leftJoin('app.admin_accounts as a', 'a.id', 'c.requested_by')
         .selectAll('c')
-        .select('a.name as admin')
-        .orderBy('c.requested_at', 'desc')
-        .orderBy('c.id', 'desc');
+        .select('a.name as admin');
       type Row = Awaited<ReturnType<typeof copies.executeTakeFirstOrThrow>>;
       const view = (row: Row): AdminServerCopy => ({
         id: String(row.id),
@@ -106,8 +104,8 @@ export class ServerCopiesService {
         reason: row.reason,
       });
       const current = await copies.where('c.state', 'in', OPEN_STATES).executeTakeFirst();
-      const newest = await copies.where('c.state', '=', 'complete').executeTakeFirst();
-      const ended = await copies.where('c.state', 'in', ['complete', 'failed']).limit(LAST_COPIES).execute();
+      const newest = await copies.where('c.state', '=', 'complete').orderBy('c.started_at', 'desc').limit(1).executeTakeFirst();
+      const ended = await copies.where('c.state', 'in', ['complete', 'failed']).orderBy('c.finished_at', 'desc').orderBy('c.id', 'desc').limit(LAST_COPIES).execute();
 
       const silentMinutes = current?.state === 'running' ? BUSY_SILENT_MINUTES : SERVER_COPY_RULES.silentAfterMinutes;
       return {

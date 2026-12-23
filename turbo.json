@@ -42,6 +42,7 @@
         "NEXT_PUBLIC_*"
       ],
       "passThroughEnv": [
+        "COMMIT_REF",
         "DATABASE_URL",
         "WAABEK_API_KEY",
         "ACCESS_TOKEN_SECRET",

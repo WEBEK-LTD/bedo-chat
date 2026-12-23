@@ -13,5 +13,14 @@ select e.extname from pg_extension e join pg_namespace n on n.oid = e.extnamespa
 \i :counters
 \o :answer
 \i :compare
+-- Photos and files are not in the database, but Supabase's record of each one is. One line for each: its size, its MD5
+-- (- when there is none), what to ask the site for, and the whole record.
+select to_regclass('storage.objects') is not null as has_files \gset
+\if :has_files
+\o :files
+select concat_ws(e'\t', case when metadata->>'size' ~ '^[0-9]{1,15}$' then metadata->>'size' else '0' end,
+  coalesce(substring(metadata->>'eTag' from '^"?([0-9a-f]{32}(?:-[0-9]+)?)"?$'), '-'), jsonb_build_object('bucket', bucket_id, 'name', name), to_jsonb(o))
+from storage.objects o order by bucket_id collate "C", name collate "C";
+\endif
 \o
 commit;

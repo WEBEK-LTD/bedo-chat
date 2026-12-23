@@ -1,8 +1,9 @@
 #!/bin/bash
 # Bedo Family on this server: a PostgreSQL database of its own, and complete, checked copies of the site's database in it.
 #
-#   bash install.sh     as root (WHM -> Terminal). It can run again at any time: it brings the programs up to date and
-#                       keeps the copies, the settings and this server's key.
+#   bash install.sh [CODE]    as root (WHM -> Terminal). It can run again at any time: it brings the programs up to date
+#                             and keeps the copies, the settings and this server's key. With the code that the Admin
+#                             Dashboard shows (Server copies -> Connect a server) it connects this server as well.
 #
 # Everything lives in folders of its own (/opt/bedo-db, /etc/bedo-db, /var/lib/bedo-db) and works as a system user of its
 # own, and the database has no network port. cPanel, the websites, MySQL and any other PostgreSQL are not touched. The
@@ -11,6 +12,7 @@ set -Eeuo pipefail
 trap 'echo "STOPPED in line $LINENO: $BASH_COMMAND" >&2' ERR
 umask 022 # some servers give root a stricter one, and then bedo-db could not open its own programs
 
+CODE=${1:-}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROGRAM=/opt/bedo-db
 CONFIG=/etc/bedo-db
@@ -61,12 +63,9 @@ esac
 MINOR=99
 case ${VERSION_ID:-} in "$MAJOR".*) MINOR=${VERSION_ID#*.} ;; esac
 [ -d /run/systemd/system ] || stop 'this system is not run by systemd.'
-if [ "$(systemctl is-active bedo-copy.service 2> /dev/null)" = activating ]; then
-  stop 'a copy is being taken right now. Run this again in a few minutes.'
-fi
 
 # What an earlier run of this installer decided stays.
-FILES='' OLD_HOST='' OLD_PORT='' OLD_DATABASE='' OLD_USER='' KEEP_DAYS=''
+FILES='' OLD_HOST='' OLD_PORT='' OLD_DATABASE='' OLD_USER='' KEEP_DAYS='' SITE_HOST='' SITE_ADDRESS=''
 # shellcheck source=/dev/null
 [ ! -f "$CONFIG/copy.conf" ] || . "$CONFIG/copy.conf"
 OLD_HOST=${BEDO_OLD_HOST:-${OLD_HOST:-aws-0-ap-southeast-2.pooler.supabase.com}}
@@ -74,12 +73,18 @@ OLD_PORT=${BEDO_OLD_PORT:-${OLD_PORT:-5432}}
 OLD_DATABASE=${BEDO_OLD_DATABASE:-${OLD_DATABASE:-postgres}}
 OLD_USER=${BEDO_OLD_USER:-${OLD_USER:-bedo_copy.cspnnzoyuyxjiyhwzgqj}}
 KEEP_DAYS=${BEDO_KEEP_DAYS:-${KEEP_DAYS:-90}}
+SITE_HOST=${BEDO_SITE_HOST:-${SITE_HOST:-bedochat.com}}
+SITE_ADDRESS=${BEDO_SITE_ADDRESS:-${SITE_ADDRESS:-75.2.60.5}}
 WANTED_MB=${BEDO_WANTED_MB:-5000}
 if [ -z "$FILES" ]; then
   for place in /var/lib /home /opt; do
     if [ -d "$place" ] && [ "$(free_mb "$place")" -ge "$WANTED_MB" ]; then FILES=$place/bedo-db; break; fi
   done
   [ -n "$FILES" ] || stop "not enough free space: $WANTED_MB MB are needed in /var/lib, /home or /opt."
+elif [ -e "$FILES/copy.lock" ]; then
+  # Held to the end of this installer, so that no copy begins meanwhile. Asking the site takes it too, for a moment.
+  exec 8>> "$FILES/copy.lock"
+  flock -w 45 8 || stop 'a copy is being taken right now. Run this again in a few minutes.'
 fi
 [ "$(free_mb /opt)" -ge 300 ] || stop 'less than 300 MB are free in /opt.'
 echo "  $SYSTEM, $(nproc) cores, $(awk '/^MemTotal/ { printf "%.0f", $2 / 1048576 }' /proc/meminfo) GB of memory. The database goes to $FILES."
@@ -141,7 +146,7 @@ fi
 step '3/6 A system user, folders and settings of its own'
 id bedo-db > /dev/null 2>&1 || useradd --system --user-group --home-dir "$FILES" --no-create-home --shell /sbin/nologin --comment 'Bedo Family database' bedo-db
 install -d -o root -g bedo-db -m 0750 "$CONFIG"
-install -d -o bedo-db -g bedo-db -m 0700 "$FILES" "$FILES/copies" "$FILES/work"
+install -d -o bedo-db -g bedo-db -m 0700 "$FILES" "$FILES/copies" "$FILES/files" "$FILES/work"
 [ -e "$FILES/copy.log" ] || install -o bedo-db -g bedo-db -m 0600 /dev/null "$FILES/copy.log"
 install -d -m 0755 "$PROGRAM/bin" "$PROGRAM/share"
 install -m 0755 "$HERE/bedo-copy" "$PROGRAM/bin/bedo-copy"
@@ -151,8 +156,9 @@ install -o root -g bedo-db -m 0640 "$HERE/pg_hba.conf" "$HERE/pg_ident.conf" "$C
 install -o root -g bedo-db -m 0640 "${BEDO_OLD_CA:-$HERE/supabase-root-2021.crt}" "$CONFIG/old-database.crt"
 sed "s|@FILES@|$FILES|" "$HERE/postgresql.conf" | install -o root -g bedo-db -m 0640 /dev/stdin "$CONFIG/postgresql.conf"
 printf '%s\n' '# Written by install.sh. The old database is only read.' "FILES=$FILES" "OLD_HOST=$OLD_HOST" "OLD_PORT=$OLD_PORT" \
-  "OLD_DATABASE=$OLD_DATABASE" "OLD_USER=$OLD_USER" "KEEP_DAYS=$KEEP_DAYS" | install -o root -g bedo-db -m 0640 /dev/stdin "$CONFIG/copy.conf"
-install -m 0644 "$HERE/bedo-db.service" "$HERE/bedo-copy.service" "$HERE/bedo-copy.timer" /etc/systemd/system/
+  "OLD_DATABASE=$OLD_DATABASE" "OLD_USER=$OLD_USER" "KEEP_DAYS=$KEEP_DAYS" "SITE_HOST=$SITE_HOST" "SITE_ADDRESS=$SITE_ADDRESS" |
+  install -o root -g bedo-db -m 0640 /dev/stdin "$CONFIG/copy.conf"
+install -m 0644 "$HERE/bedo-db.service" "$HERE/bedo-copy.service" "$HERE/bedo-copy.timer" "$HERE/bedo-ask.service" /etc/systemd/system/
 ! command -v restorecon > /dev/null || restorecon -R "$PROGRAM" "$CONFIG" "$FILES" /etc/systemd/system/bedo-* 2> /dev/null || true
 systemctl daemon-reload
 echo "  bedo-db, $PROGRAM, $CONFIG, $FILES"
@@ -244,7 +250,7 @@ if [ -f /etc/csf/csf.conf ] && command -v csf > /dev/null; then
         cp -an /etc/csf/csf.pignore /etc/csf/csf.pignore.before-bedo-db
         printf '%s\n' 'user:bedo-db' >> /etc/csf/csf.pignore
       fi
-      csf -ra > /dev/null 2>&1 || csf -r > /dev/null 2>&1 || echo '  CSF did not restart; please restart it in WHM.'
+      { csf -ra || csf -r; } > /dev/null 2>&1 8>&- || echo '  CSF did not restart; please restart it in WHM.'
       echo '  Done.'
     else
       echo '  Left as it is. Run this installer again to be asked again.'
@@ -272,6 +278,21 @@ case $OLD_USER in *.*) ! milliseconds_to "db.${OLD_USER#*.}.supabase.co" 5432 > 
 panel=none
 [ ! -r /usr/local/cpanel/version ] || panel="cPanel $(cat /usr/local/cpanel/version)"
 
+if [ -s "$CONFIG/site.token" ]; then
+  systemctl enable --quiet bedo-ask.service
+  systemctl restart bedo-ask.service # the new program
+fi
+exec 8>&- # copies may begin again
+if grep -q "$(printf '\tcomplete\t')" "$FILES/history.tsv" 2> /dev/null; then
+  printf '\nThe programs on this server are up to date. The copies, the settings and the key are as they were.\n'
+  if [ -n "$CODE" ]; then
+    "$PROGRAM/bin/bedo-copy" connect "$CODE" || exit 1
+  elif [ ! -s "$CONFIG/site.token" ]; then
+    printf '%s\n' 'Next: open "Server copies" in the Admin Dashboard, press "Connect a server" and run the line that it shows in this window.'
+  fi
+  exit
+fi
+
 cat << END
 
 The installation is complete. Please send everything between these two lines:
@@ -285,3 +306,7 @@ $(cat "$CONFIG/old-database.key")
 ------------------------------------------------------------------------
 Nothing in these lines is secret: the password itself never leaves this server.
 END
+if [ -n "$CODE" ]; then
+  echo
+  "$PROGRAM/bin/bedo-copy" connect "$CODE" || exit 1
+fi
