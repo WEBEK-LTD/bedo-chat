@@ -97,7 +97,10 @@ connect_it() { # the owner makes a code in the dashboard and types it on the ser
   echo 7K3M-9XQD-VT2P-B6WR > "$SITE/code"
   on bedo-copy connect 7K3M-9XQD-VT2P-B6WR
 }
-ask_now() { on systemctl restart bedo-ask; } # it does so every minute by itself, and at once when it starts
+ask_now() { # it asks every minute by itself, and at once when it starts; the tests do that more often than systemd likes
+  on systemctl reset-failed bedo-ask 2> /dev/null || true
+  on systemctl restart bedo-ask
+}
 reports() { cat "$SITE/reports.log" 2> /dev/null; }
 told() { [ "$(reports | grep -c "$1")" -ge "${2:-1}" ]; } # told <text> [how often]
 remove_it() { script <<< "$(sed -n '/^```bash remove/,/^```/{//!p}' "$HERE/../README.md")"; }
@@ -468,6 +471,11 @@ END
   ask_now
   check 'the status shows no error, though the first address is always the wrong one' until_true 100 says 'Dashboard: connected; care.site.example.test answered at' on bedo-copy status
   check 'the other website was not told anything' is "$(on grep -ciE 'x-bedo-copies|7K3M|POST' /root/website.log)" 0
+
+  # The programs of before the dashboard had no bedo-ask.
+  script <<< 'systemctl disable --quiet --now bedo-ask; rm /etc/systemd/system/bedo-ask.service; systemctl daemon-reload'
+  check 'the lines of the README remove older programs too' remove_it
+  check 'nothing of them is left' nothing_left
 }
 
 part_eight() { # the same on release 8, where root also has a strict umask
@@ -494,11 +502,6 @@ END
   check 'a size that is no number is not worked out by root' says 'bedo_20261224_005800' on bedo-copy status
   check 'the installer works with a link among the folders' says 'as they were' install_it
   check 'and gives nothing outside to the user bedo-db' is "$(on stat -c '%U %a' /srv/private) $(on ls /srv/private)" 'root 755 '
-
-  # The programs of before the dashboard had no bedo-ask.
-  script <<< 'systemctl disable --quiet --now bedo-ask; rm /etc/systemd/system/bedo-ask.service; systemctl daemon-reload'
-  check 'the lines of the README remove older programs too' remove_it
-  check 'nothing of them is left' nothing_left
 }
 
 part_ten() { # the same on release 10, with the line that the dashboard shows, which installs and connects at once, and its button
@@ -536,7 +539,7 @@ part_ten() { # the same on release 10, with the line that the dashboard shows, w
   on rm /var/lib/bedo-db/told
   on ln -s /dev/full /var/lib/bedo-db/told.new
   : > "$SITE/calls.log"
-  on systemctl start bedo-ask
+  ask_now
   check 'on a full disk the site is still asked' until_true 100 grep -q next "$SITE/calls.log"
   check 'after hearing one of the three copies again, and not all of them' is "$(tr '\n' ' ' < "$SITE/calls.log")" 'report next '
   on rm /var/lib/bedo-db/told.new

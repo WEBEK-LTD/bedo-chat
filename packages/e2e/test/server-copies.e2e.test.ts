@@ -205,9 +205,13 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
   });
 
   it('is not misled by an answer from before a press', async () => {
-    // With the line on the page it asks every few seconds. The first answer is held back until "Copy now" was pressed.
+    // With the line on the page it asks every few seconds. One answer is what the site said before "Copy now" was pressed,
+    // and it arrives after that.
     await admin.getByRole('button', { name: 'Connect another server' }).click();
     await admin.getByTestId('connect-line').waitFor();
+    const answered = await admin.waitForResponse((response) => response.url().endsWith('/api/v1/admin/server-copies') && response.request().method() === 'GET');
+    const before = await answered.text();
+    expect(JSON.parse(before)).toMatchObject({ current: null });
     let release = () => {};
     const pressed = new Promise<void>((resolve) => (release = resolve));
     const held = new Promise<void>((resolve) => {
@@ -215,10 +219,9 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
       void admin.route(PAGE_DATA, async (route) => {
         if (route.request().method() !== 'GET' || !first) return route.continue();
         first = false;
-        const before = await route.fetch();
         resolve();
         await pressed;
-        await route.fulfill({ response: before });
+        await route.fulfill({ contentType: 'application/json', body: before });
       });
     });
     await held;
