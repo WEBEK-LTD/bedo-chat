@@ -141,6 +141,45 @@ export interface MonitoringSettingsTable {
   updated_at: Date | null;
 }
 
+/** The owner's own server that takes copies (D-72). One row; the code and the token only ever as hashes. */
+export interface CopyServerTable {
+  id: Generated<boolean>;
+  code_hash: string | null;
+  code_expires_at: Date | null;
+  code_by: string | null;
+  token_hash: string | null;
+  name: string | null;
+  connected_by: string | null;
+  connected_at: Date | null;
+  last_seen_at: Date | null;
+}
+
+export type ServerCopyState = 'waiting' | 'running' | 'complete' | 'failed';
+export type ServerCopyStep = 'reading' | 'writing' | 'comparing' | 'files';
+
+/** One copy on the owner's server (D-72), from asking for it to how it ended. */
+export interface ServerCopiesTable {
+  id: Generated<string>;
+  state: ServerCopyState;
+  requested_by: ColumnType<string | null, string | null | undefined, never>;
+  requested_at: ColumnType<Date, Date | undefined, never>;
+  attempt: string | null;
+  step: ServerCopyStep | null;
+  started_at: Date | null;
+  finished_at: Date | null;
+  table_count: number | null;
+  /** bigint columns: strings when read. */
+  row_count: ColumnType<string | null, number | null | undefined, number | null>;
+  user_count: ColumnType<string | null, number | null | undefined, number | null>;
+  chat_count: ColumnType<string | null, number | null | undefined, number | null>;
+  message_count: ColumnType<string | null, number | null | undefined, number | null>;
+  file_count: ColumnType<string | null, number | null | undefined, number | null>;
+  file_bytes: ColumnType<string | null, number | null | undefined, number | null>;
+  missing_files: ColumnType<string | null, number | null | undefined, number | null>;
+  seconds: number | null;
+  reason: string | null;
+}
+
 export interface OtpSettingsTable {
   id: Generated<boolean>;
   provider: Generated<'waabek'>;
@@ -845,6 +884,8 @@ export interface Database {
   'app.site_checks': SiteChecksTable;
   'app.site_incidents': SiteIncidentsTable;
   'app.monitoring_settings': MonitoringSettingsTable;
+  'app.copy_server': CopyServerTable;
+  'app.server_copies': ServerCopiesTable;
   'app.admin_bootstrap': AdminBootstrapTable;
   'app.otp_settings_recovery': OtpSettingsRecoveryTable;
   'app.admin_password_setup': AdminPasswordSetupTable;

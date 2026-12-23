@@ -12,6 +12,7 @@ import * as media from './media.js';
 import * as msg from './messaging.js';
 import * as notifications from './notifications.js';
 import * as search from './search.js';
+import * as copies from './server-copies.js';
 
 // Adds .openapi() to Zod schemas created from now on. Only this module (used by the API build and
 // tests) loads it, so clients importing '@bedo/contracts' get plain Zod schemas without the OpenAPI
@@ -99,8 +100,14 @@ export function buildOpenApiDocument(options: OpenApiDocumentOptions): OpenApiDo
     name: 'x-bedo-dispatch',
     description: "Phase 6: the scheduled function's token (an HMAC of a fixed purpose with the API's access-token secret).",
   });
+  registry.registerComponent('securitySchemes', 'copyServerHeader', {
+    type: 'apiKey',
+    in: 'header',
+    name: copies.COPY_SERVER_HEADER,
+    description: "D-72: the token of the owner's server that takes the copies, given once for a code from the Admin Dashboard.",
+  });
 
-  type Access = 'public' | 'publicCsrf' | 'user' | 'refresh' | 'admin' | 'adminCsrf' | 'dispatch';
+  type Access = 'public' | 'publicCsrf' | 'user' | 'refresh' | 'admin' | 'adminCsrf' | 'dispatch' | 'copyServer';
   const SECURITY: Record<Access, Array<Record<string, string[]>> | undefined> = {
     public: undefined,
     publicCsrf: [{ csrfHeader: [] }],
@@ -109,6 +116,7 @@ export function buildOpenApiDocument(options: OpenApiDocumentOptions): OpenApiDo
     admin: [{ adminSession: [] }],
     adminCsrf: [{ adminSession: [], csrfHeader: [] }],
     dispatch: [{ dispatchHeader: [] }],
+    copyServer: [{ copyServerHeader: [] }],
   };
   const idParams = z.object({ id: z.string().uuid() });
   const schemas = new Map<z.ZodType, z.ZodType>();
@@ -309,6 +317,15 @@ export function buildOpenApiDocument(options: OpenApiDocumentOptions): OpenApiDo
     { method: 'get', path: '/v1/admin/monitoring', operationId: 'adminMonitoring', tag: 'Admin', summary: 'Site monitoring: status, uptime, timeline and incidents (Phase 14.5)', access: 'admin', response: ['AdminMonitoring', consoleApi.adminMonitoringSchema] },
     { method: 'post', path: '/v1/admin/monitoring/check', operationId: 'adminMonitoringCheck', tag: 'Admin', summary: 'Check the site now (Phase 14.5)', access: 'adminCsrf', response: ['AdminMonitoringCheck', consoleApi.adminMonitoringCheckSchema] },
     { method: 'put', path: '/v1/admin/monitoring/settings', operationId: 'adminMonitoringSettings', tag: 'Admin', summary: 'Turn WhatsApp monitoring alerts on or off (Super Admin)', access: 'adminCsrf', body: ['AdminMonitoringSettingsBody', consoleApi.adminMonitoringSettingsBodySchema], response: ['OkResponse', okResponseSchema] },
+    // D-72: copies on the owner's own server, for the dashboard and for that server
+    { method: 'get', path: '/v1/admin/server-copies', operationId: 'adminServerCopies', tag: 'Admin', summary: "Copies on the owner's server: the live numbers, the newest copy and the last ones (D-72, Super Admin)", access: 'admin', response: ['AdminServerCopies', copies.adminServerCopiesSchema] },
+    { method: 'post', path: '/v1/admin/server-copies', operationId: 'adminRequestServerCopy', tag: 'Admin', summary: 'Ask for a copy now; the one that is waiting or running counts (D-72, Super Admin)', access: 'adminCsrf', response: ['AdminServerCopies', copies.adminServerCopiesSchema] },
+    { method: 'post', path: '/v1/admin/server-copies/connect', operationId: 'adminServerCopyCode', tag: 'Admin', summary: 'A one-time code for connecting a server (D-72, Super Admin)', access: 'adminCsrf', response: ['AdminServerCopyCode', copies.adminServerCopyCodeSchema] },
+    { method: 'delete', path: '/v1/admin/server-copies/connect', operationId: 'adminDisconnectCopyServer', tag: 'Admin', summary: 'Disconnect the server; its copies stay on it (D-72, Super Admin)', access: 'adminCsrf', response: ['AdminServerCopies', copies.adminServerCopiesSchema] },
+    { method: 'post', path: '/v1/internal/copies/connect', operationId: 'copyServerConnect', tag: 'Copies', summary: "The owner's server gets its token for a one-time code (D-72)", access: 'public', body: ['CopyServerConnectBody', copies.copyServerConnectBodySchema], response: ['CopyServerConnectResponse', copies.copyServerConnectResponseSchema] },
+    { method: 'post', path: '/v1/internal/copies/next', operationId: 'copyServerNext', tag: 'Copies', summary: 'The server is idle: is a copy wanted? (every minute)', access: 'copyServer', response: ['CopyServerNextResponse', copies.copyServerNextResponseSchema] },
+    { method: 'post', path: '/v1/internal/copies/report', operationId: 'copyServerReport', tag: 'Copies', summary: 'How a copy goes and how it ended (may be sent again)', access: 'copyServer', body: ['CopyServerReportBody', copies.copyServerReportBodySchema], response: ['OkResponse', okResponseSchema] },
+    { method: 'post', path: '/v1/internal/copies/files', operationId: 'copyServerFiles', tag: 'Copies', summary: 'Short-lived links to stored photos and files', access: 'copyServer', body: ['CopyServerFilesBody', copies.copyServerFilesBodySchema], response: ['CopyServerFilesResponse', copies.copyServerFilesResponseSchema] },
     { method: 'get', path: '/v1/admin/speed-check', operationId: 'adminSpeedCheck', tag: 'Admin', summary: 'Server and database regions and one database round trip (Phase 14.4)', access: 'admin', response: ['AdminSpeedCheck', consoleApi.adminSpeedCheckSchema] },
     { method: 'get', path: '/v1/admin/users', operationId: 'adminListUsers', tag: 'Admin', summary: 'Users by phone, name or username, and status', access: 'admin', query: consoleApi.adminUsersQuerySchema, response: ['AdminUsersResponse', consoleApi.adminUsersResponseSchema] },
     { method: 'get', path: '/v1/admin/users/{id}', operationId: 'adminGetUser', tag: 'Admin', summary: 'One user: account, sessions, counts, account history', access: 'admin', params: idParams, response: ['AdminUserDetail', consoleApi.adminUserDetailSchema] },
