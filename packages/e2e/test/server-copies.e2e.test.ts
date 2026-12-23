@@ -236,7 +236,10 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     const card = admin.getByRole('region', { name: 'Server', exact: true });
     const elsewhere = () => copies().filter({ hasText: 'on a server that was connected before' });
     expect(await elsewhere().count()).toBe(0);
-    await card.getByRole('button', { name: /^(Connect another server|Make a new line)$/ }).click();
+    // The line of the test before is still there; a new one takes its place.
+    const { line: before } = await shownCode();
+    await card.getByRole('button', { name: 'Make a new line' }).click();
+    await admin.getByTestId('connect-line').filter({ hasNotText: before }).waitFor();
     const { code } = await shownCode();
     token = String((await server('connect', { code, server: 'new.example.test' }, {})).token);
     // Nothing is on this one, whatever the one before had.
