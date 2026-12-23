@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { isDatabaseBusy } from '@bedo/db/runtime';
 import { sql } from 'kysely';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -31,7 +32,7 @@ export class TopicsSchemaService {
 
   constructor(@Inject(DatabaseService) private readonly database: DatabaseService) {}
 
-  /** Whether topics can be used now (cached; see the class comment). Never throws. */
+  /** Whether topics can be used now (cached; see the class comment). Throws only while the database has no connection. */
   async available(): Promise<boolean> {
     const known = this.known;
     if (known && Date.now() < known.until) return known.available;
@@ -67,6 +68,9 @@ export class TopicsSchemaService {
       this.known = { available, until: Date.now() + (available ? TOPICS_RECHECK_PRESENT_MS : TOPICS_RECHECK_MISSING_MS) };
       return available;
     } catch (error) {
+      // D-67: no connection for several seconds. The request fails and is tried again; an answer without topics would
+      // show their messages in General.
+      if (isDatabaseBusy(error)) throw error;
       // The database is briefly unreachable: no topics for this request, and no long-lived answer either.
       this.logger.warn(`Could not check for the topics update: ${error instanceof Error ? error.message : String(error)}`);
       return false;

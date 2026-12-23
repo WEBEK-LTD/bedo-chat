@@ -104,7 +104,9 @@ is not needed.
 4. **The API's connection string** (`DATABASE_URL`): the **transaction pooler**, port **6543**, user
    `bedo_api.<project-ref>` (already filled in, apart from the password, in `docs/netlify-production.env`). The
    site's server functions start and stop with traffic, and the transaction pooler shares a few database
-   connections among all of them. **TLS is automatic**: every connection to a Supabase host is encrypted and fully
+   connections among all of them. It accepts a fixed number of clients (200 on the free plan): the API opens one for
+   each request, closes it after the response, and waits a few seconds for a place when all are taken (D-67).
+   **TLS is automatic**: every connection to a Supabase host is encrypted and fully
    verified against Supabase's root certificate (`Supabase Root 2021 CA`, built into `packages/db`), including the
    host name; a server Supabase did not sign is refused. Nothing to configure, and no `sslmode` is needed.
 5. **Keys** (Project Settings → **API Keys** → *Legacy API keys*): the **anon** (public) key and the
@@ -177,8 +179,9 @@ Android app notifications (D-58): `FCM_SERVICE_ACCOUNT`, the Firebase service ac
 in [`docs/APPS.md`](APPS.md) section A4. Secret. Without it the Android app gets no notifications and nothing else
 changes.
 
-Optional tuning: `LOG_LEVEL` (default `info`), `DATABASE_POOL_MAX` (default `3` per function instance),
-`DATABASE_STATEMENT_TIMEOUT_MS` (default `15000`), `WAABEK_API_URL` (default `https://waabek.com/api/v1/send`).
+Optional tuning: `LOG_LEVEL` (default `info`), `DATABASE_POOL_MAX` (default `3`: the most connections one function
+instance may ever have; a request normally uses one, closed after the response, D-67), `DATABASE_STATEMENT_TIMEOUT_MS`
+(default `15000`), `WAABEK_API_URL` (default `https://waabek.com/api/v1/send`).
 `WAABEK_API_KEY` must not be set: the API refuses to start with it (D-32); the key is set from the Admin Dashboard
 (section 4a the first time, then *OTP / WhatsApp*).
 
