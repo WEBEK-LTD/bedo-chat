@@ -65,10 +65,10 @@ site() { # site <what> [json]: calls the site and prints its answer, or says why
   return 1
 }
 
-QUIET=''
+QUIET='' # why the site hears nothing
 tell() { # tell <step>: how far the copy is. A copy never fails because of this, and does not wait for it twice
   connected && [ -z "$QUIET" ] || return 0
-  site report "{\"state\":\"running\",\"attempt\":\"$STAMP\",\"step\":\"$1\"}" > /dev/null 2>&1 || QUIET=yes
+  if QUIET=$(site report "{\"state\":\"running\",\"attempt\":\"$STAMP\",\"step\":\"$1\"}" 2>&1 > /dev/null); then QUIET=''; else QUIET=${QUIET##*$'\n'}; fi
 }
 
 result() { # result <a line of the history>: as the site wants to hear it
@@ -284,7 +284,7 @@ copy() { # with the lock
     REASON='it was stopped while the photos and files were fetched'
     QUIET=''
     tell files
-    if [ -z "$QUIET" ]; then fetch_missing; else say "    $SITE_HOST cannot be reached right now, so new ones come with the next copy"; fi
+    if [ -z "$QUIET" ]; then fetch_missing; else say "    New ones come with the next copy: $QUIET"; fi
     kept_files > "$WORK/kept.txt"
     IFS=$'\t' read -r files size missing < <(awk -F '\t' 'FILENAME == ARGV[1] { kept[$1]; next } $2 in kept { files++; size += $1; next } { missing++ }
       END { printf "%d\t%.0f\t%d\n", files, size, missing }' "$WORK/kept.txt" "$WORK/files.tsv")

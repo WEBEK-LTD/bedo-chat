@@ -232,6 +232,7 @@ END
   # The site is away for a while: that never stops a copy, and the dashboard hears of it afterwards.
   touch "$SITE/away"
   check 'the site is away: the copy is complete all the same' says 'COMPLETE' on bedo-copy now
+  check 'and says why it has no new photos' on grep -qx '    New ones come with the next copy: copies.site.example.test answered with 502' /var/lib/bedo-db/copy.log
   first=$(on tail -n 1 /var/lib/bedo-db/history.tsv | cut -f 3)
   check 'and has all the photos that were here' is "$(on tail -n 1 /var/lib/bedo-db/history.tsv | cut -f 12,14)" $'275\t0'
   ask_now
