@@ -86,9 +86,9 @@ export class LimitedPool {
       client = await this.open();
     } catch (error) {
       this.opening -= 1;
-      this.leave();
-      // The others waiting here would only be refused too, one after the other.
+      // The others waiting here would only be refused too, one after the other: they fail now, before one of them is next.
       if (isDatabaseBusy(error)) for (const waiter of this.queue.splice(0)) waiter.fail(error);
+      this.leave();
       throw error;
     }
     this.opening -= 1;

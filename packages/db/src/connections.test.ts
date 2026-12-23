@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type pg from 'pg';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ConnectionLimits, DatabaseBusyError, isDatabaseBusy, LimitedPool, refusedForNow } from './connections.js';
 
 /** pg.Pool as LimitedPool uses it: opens at most what it is asked for, and fails as told. */
@@ -67,17 +67,31 @@ function limited(limits: Partial<ConnectionLimits> = {}) {
   return { fake, pool, extra, query };
 }
 
+/** Lets time pass, a millisecond at a time, until the work is done: a busy machine makes no difference. */
+async function done<T>(work: Promise<T>): Promise<T> {
+  let running = true;
+  const watched = work.finally(() => (running = false));
+  watched.catch(() => undefined);
+  while (running) await vi.advanceTimersByTimeAsync(1);
+  return watched;
+}
+
 describe('the connections of one server instance (D-67)', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }));
+  afterEach(() => vi.useRealTimers());
+
   it('uses one connection for queries started side by side, in their order', async () => {
     const { fake, pool, extra } = limited();
     const order: number[] = [];
-    await Promise.all(
-      Array.from({ length: 10 }, async (_, index) => {
-        const client = await pool.connect();
-        order.push(index);
-        await pause(1);
-        client.release();
-      }),
+    await done(
+      Promise.all(
+        Array.from({ length: 10 }, async (_, index) => {
+          const client = await pool.connect();
+          order.push(index);
+          await pause(1);
+          client.release();
+        }),
+      ),
     );
     expect(fake.opened).toBe(1);
     expect(order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
@@ -87,10 +101,10 @@ describe('the connections of one server instance (D-67)', () => {
   it('uses as many as there are requests at the moment, never more than the maximum', async () => {
     let requests = 2;
     const { fake, query } = limited({ usual: () => requests });
-    await Promise.all(Array.from({ length: 6 }, () => query(5)));
+    await done(Promise.all(Array.from({ length: 6 }, () => query(5))));
     expect(fake.opened).toBe(2);
     requests = 50;
-    await Promise.all(Array.from({ length: 12 }, () => query(5)));
+    await done(Promise.all(Array.from({ length: 12 }, () => query(5))));
     expect(fake.opened).toBe(3);
   });
 
@@ -98,13 +112,13 @@ describe('the connections of one server instance (D-67)', () => {
     const { fake, pool, extra } = limited();
     const transaction = await pool.connect();
     const started = performance.now();
-    const nested = await pool.connect();
-    expect(performance.now() - started).toBeGreaterThanOrEqual(35);
+    const nested = await done(pool.connect());
+    expect(performance.now() - started).toBe(40);
     expect(extra).toEqual([2]);
     nested.release();
     transaction.release();
     // Back to one.
-    await Promise.all([1, 2, 3].map(async () => (await pool.connect()).release()));
+    await done(Promise.all([1, 2, 3].map(async () => (await pool.connect()).release())));
     expect(fake.opened).toBe(2);
     expect(extra).toEqual([2]);
   });
@@ -112,7 +126,7 @@ describe('the connections of one server instance (D-67)', () => {
   it('does not open more connections because opening the first one takes long', async () => {
     const { fake, query, extra } = limited({ patienceMs: 15 });
     fake.openMs = 80;
-    await Promise.all([query(), query(), query()]);
+    await done(Promise.all([query(), query(), query()]));
     expect(fake.opened).toBe(1);
     expect(extra).toEqual([]);
   });
@@ -120,7 +134,7 @@ describe('the connections of one server instance (D-67)', () => {
   it('tries again while the server has no room, and the request never notices', async () => {
     const { fake, query } = limited();
     fake.refusals = [EMAXCONN(), Object.assign(new Error('sorry, too many clients already'), { code: '53300' }), Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })];
-    await Promise.all([query(), query()]);
+    await done(Promise.all([query(), query()]));
     expect(fake.attempts).toBe(4);
     expect(fake.opened).toBe(1);
   });
@@ -129,42 +143,42 @@ describe('the connections of one server instance (D-67)', () => {
     const { fake, query } = limited({ retryMs: 150 });
     fake.refusals = Array.from({ length: 50 }, EMAXCONN);
     const started = performance.now();
-    const results = await Promise.allSettled([query(), query(), query()]);
-    expect(performance.now() - started).toBeLessThan(400);
+    const results = await done(Promise.allSettled([query(), query(), query()]));
+    expect(performance.now() - started).toBeLessThanOrEqual(150);
     for (const result of results) expect(result).toMatchObject({ status: 'rejected', reason: { name: 'DatabaseBusyError' } });
     fake.refusals = [];
-    await query();
+    await done(query());
     expect(fake.opened).toBe(1);
   });
 
   it('passes on other errors at once', async () => {
     const { fake, query } = limited();
     fake.refusals = [Object.assign(new Error('password authentication failed for user "bedo"'), { code: '28P01' })];
-    await expect(query()).rejects.toThrow('password authentication failed');
+    await expect(done(query())).rejects.toThrow('password authentication failed');
     expect(fake.attempts).toBe(1);
-    await query();
+    await done(query());
   });
 
   it('fails a query that waits too long for a connection in use', async () => {
     const { pool } = limited({ max: 1, waitMs: 60 });
     const busy = await pool.connect();
-    await expect(pool.connect()).rejects.toBeInstanceOf(DatabaseBusyError);
+    await expect(done(pool.connect())).rejects.toBeInstanceOf(DatabaseBusyError);
     busy.release();
     (await pool.connect()).release();
   });
 
   it('closes what is not in use', async () => {
     const { fake, pool, query } = limited({ usual: () => 3 });
-    await Promise.all([query(3), query(3), query(3)]);
+    await done(Promise.all([query(3), query(3), query(3)]));
     const inUse = await pool.connect();
-    await pool.closeIdle();
+    await done(pool.closeIdle());
     expect(fake.opened).toBe(3);
     expect(fake.closed).toBe(2);
     inUse.release();
-    await pool.closeIdle();
+    await done(pool.closeIdle());
     expect(fake.closed).toBe(3);
-    await pool.closeIdle();
-    await query();
+    await done(pool.closeIdle());
+    await done(query());
     expect(fake.opened).toBe(4);
   });
 
