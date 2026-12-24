@@ -1,13 +1,14 @@
 #!/bin/bash
 # Tests of the installer and of the copies, on clean servers in containers. Needs Docker, internet and `pnpm build`.
 #
-#   bash deploy/server/test/run.sh                 every part (the copies' parts at the same time, then the trial's)
+#   bash deploy/server/test/run.sh                 every part (the copies' parts at the same time, then the others)
 #   bash deploy/server/test/run.sh copies cuts     only these parts
 #
 # Every part has a new AlmaLinux with systemd and an old database of its own, made from the project's migrations and
 # reached over TLS with a certificate, as the real one. site.mjs plays the site: the dashboard's side of the copies, and
-# the photos and files. Behind a proxy: BEDO_TEST_PROXY=http://host:port as the
-# containers see it, and BEDO_TEST_CA=<file> when the proxy has a certificate authority of its own.
+# the photos and files. The parts of the live site (live.sh) have the real API, and everybody around it played. Behind a
+# proxy: BEDO_TEST_PROXY=http://host:port as the containers see it, and BEDO_TEST_CA=<file> when the proxy has a
+# certificate authority of its own.
 set -euo pipefail
 cd "$(dirname "$0")"
 HERE=$PWD
@@ -42,16 +43,25 @@ until_true() { # until_true <tenths of a second> <command...>
   return 1
 }
 script() { docker exec -i "$SERVER" bash -s -- "$@"; }
-old() { docker exec -i "$RUN-old" psql -U postgres -X -qAt -v ON_ERROR_STOP=1 -d "old_$PART" "$@"; }
+old() { docker exec -i "$OLD" psql -U postgres -X -qAt -v ON_ERROR_STOP=1 -d "$OLD_DATABASE" "$@"; }
 new() { on runuser -u bedo-db -- env LD_LIBRARY_PATH=/opt/bedo-db/pgsql/lib /opt/bedo-db/pgsql/bin/psql -X -qAt -h /run/bedo-db -U postgres "$@"; }
 
-server() { # server <release>: a clean server for this part
+address_of() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+old_server() { # old_server <name>: PostgreSQL 17 with a certificate, the project's migrations and about as many rows as the live one
+  docker run -d --name "$1" -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:17 -c max_connections=200 -c log_connections=on > /dev/null
+  for _ in $(seq 1 200); do docker exec "$1" pg_isready -q -h 127.0.0.1 -U postgres && break; nap 0.2; done
+  docker cp -q "$WORK/old.crt" "$1:/var/lib/postgresql/old.crt"
+  docker cp -q "$WORK/old.key" "$1:/var/lib/postgresql/old.key"
+  docker exec "$1" bash -c "chown postgres:postgres /var/lib/postgresql/old.*; chmod 600 /var/lib/postgresql/old.key
+    psql -U postgres -qAt -c \"alter system set ssl_cert_file = '/var/lib/postgresql/old.crt'\" -c \"alter system set ssl_key_file = '/var/lib/postgresql/old.key'\" -c 'alter system set ssl = on' -c 'select pg_reload_conf()' -c 'create database old'" > /dev/null
+  DATABASE_URL="postgresql://postgres:postgres@$(docker port "$1" 5432 | head -n 1)/old" node "$ROOT/packages/db/dist/cli.js" migrate > "$WORK/$1.migrate.log"
+  docker exec -i "$1" psql -U postgres -X -q -d old < "$HERE/old-database.sql"
+}
+server() { # server <release>: a clean server for this part. NAMES: whom it knows, beside the old database and the site
   local image=almalinux/$1-init
   SERVER=$RUN-$PART
   docker run -d --name "$SERVER" --hostname host.example.test --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-    --tmpfs /run --tmpfs /tmp:exec --add-host "old.example.test:$(cat "$WORK/old.address")" \
-    --add-host "$PART.site.example.test:${SITE_IS_AT:-$(cat "$WORK/site.address")}" --add-host "files.example.test:$(cat "$WORK/site.address")" \
-    --add-host words-of-the-test.trycloudflare.com:127.0.0.1 \
+    --tmpfs /run --tmpfs /tmp:exec --add-host "old.example.test:$OLD_IS_AT" --add-host "$SITE_HOST:${SITE_LEADS_TO:-$SITE_IS_AT}" "${NAMES[@]/#/--add-host=}" \
     "$image" /sbin/init > /dev/null
   for _ in $(seq 1 100); do [[ $(on systemctl is-system-running 2> /dev/null) =~ running|degraded ]] && break; nap 0.2; done
   docker cp -q "$WORK/ca.crt" "$SERVER:/etc/pki/ca-trust/source/anchors/test.crt"
@@ -66,11 +76,10 @@ END
   on mkdir -p /root/bedo-server
   tar -C "$HERE/.." -c --exclude=./test . | docker exec -i "$SERVER" tar -C /root/bedo-server -x --no-same-owner
   docker cp -q "$WORK/ca.crt" "$SERVER:/root/test-ca.crt"
-  docker exec "$RUN-old" psql -U postgres -qAtc "create database old_$PART template old"
 }
 test_values() { # the test's old database and its site, in place of the real ones
-  printf '%s\n' -e "https_proxy=${BEDO_TEST_PROXY:-}" -e no_proxy=.example.test -e BEDO_OLD_HOST=old.example.test -e "BEDO_OLD_DATABASE=old_$PART" -e "BEDO_OLD_USER=bedo_copy.$PART" \
-    -e BEDO_OLD_CA=/root/test-ca.crt -e "BEDO_SITE_HOST=$PART.site.example.test" -e "BEDO_SITE_ADDRESS=$(cat "$WORK/site.address")"
+  printf '%s\n' -e "https_proxy=${BEDO_TEST_PROXY:-}" -e no_proxy=.example.test -e BEDO_OLD_HOST=old.example.test -e "BEDO_OLD_DATABASE=$OLD_DATABASE" -e "BEDO_OLD_USER=$OLD_USER" \
+    -e BEDO_OLD_CA=/root/test-ca.crt -e "BEDO_SITE_HOST=$SITE_HOST" -e "BEDO_SITE_ADDRESS=$SITE_IS_AT"
 }
 # shellcheck disable=SC2120 # most parts need no options
 install_it() { # install_it [docker options]: what the owner does; with CODE it connects the server too
@@ -79,7 +88,7 @@ install_it() { # install_it [docker options]: what the owner does; with CODE it 
   docker exec "${values[@]}" "$@" -e "BEDO_CODE=${CODE:-}" "$SERVER" bash -c "umask ${MASK:-022}; exec bash /root/bedo-server/install.sh"
 }
 let_in() { # the owner's file, with the lines of this server: the read-only user in the old database
-  local lines name="bedo_copy.$PART"
+  local lines name=$OLD_USER
   lines=$(on bedo-copy key)
   awk -v lines="$lines" '/^KEY 1/ { print lines } !/^(KEY|CHECK) /' "$ROOT/docs/owner-sql/new-server-read-only-user.sql" |
     sed -e "s/'bedo_copy'/'$name'/g" -e "s/\([^']\)bedo_copy\b\([^.]\)/\1\"$name\"\2/g" | old > /dev/null
@@ -130,9 +139,10 @@ END
 
 TRIAL_AT=https://words-of-the-test.trycloudflare.com
 
-bring_source() { # the whole source, as the line of the README fetches it
-  (cd "$ROOT" && git ls-files -z -c -o --exclude-standard | tar --null -T - -c) |
-    docker exec -i "$SERVER" sh -c 'rm -rf /root/bedo-api && mkdir /root/bedo-api && tar -C /root/bedo-api -x --no-same-owner'
+the_source() { (cd "$ROOT" && git ls-files -z -c -o --exclude-standard | tar --null -T - -c); }
+# shellcheck disable=SC2120 # the trial's place needs no name
+bring_source() { # bring_source [folder]: the whole source, as the line of the README fetches it
+  the_source | docker exec -i "$SERVER" sh -c 'rm -rf "$1" && mkdir "$1" && tar -C "$1" -x --no-same-owner' sh "${1:-/root/bedo-api}"
 }
 # shellcheck disable=SC2120 # some parts need no options
 install_api() { # install_api [docker options]
@@ -521,7 +531,7 @@ END
 part_care() { # a server with a firewall and a PostgreSQL of its own; and what the installer refuses
   local before after values
   # The site's name leads to this server itself, as when cPanel has a website of that name.
-  SITE_IS_AT=127.0.0.1
+  SITE_LEADS_TO=127.0.0.1
   server 9
   untouched() { is "$(script <<< 'ls -d /opt/bedo-db/pgsql /etc/bedo-db /var/lib/bedo-db /etc/systemd/system/bedo* 2> /dev/null; getent passwd bedo-db' || true)" ''; }
   on install -m 0755 /root/bedo-server/install.sh /tmp/install.sh
@@ -870,48 +880,52 @@ END
 
 # --- all of it ---------------------------------------------------------------------------------------------------------
 
+# shellcheck source=deploy/server/test/live.sh
+. "$HERE/live.sh"
+
 if [ "${1:-}" = part ]; then
   PART=$2
   SITE=$WORK/site/$PART
   mkdir -p "$SITE"
+  # shellcheck disable=SC2034 # live.sh uses all of them too
+  if [[ $PART != live* ]]; then
+    OLD=$RUN-old OLD_IS_AT=$(address_of "$RUN-old") OLD_DATABASE=old_$PART OLD_USER=bedo_copy.$PART
+    SITE_HOST=$PART.site.example.test SITE_IS_AT=$(address_of "$RUN-site")
+    NAMES=("files.example.test:$SITE_IS_AT" words-of-the-test.trycloudflare.com:127.0.0.1)
+    docker exec "$OLD" psql -U postgres -qAtc "create database $OLD_DATABASE template old"
+  fi
   "part_$PART"
   exit
 fi
 
-# Those of the trial make the program, which keeps the computer busy, so they come after the others.
-rounds=('copies cuts changes care eight ten' 'trial trial_eight trial_ten')
+# Those of the trial and of the live site make the program, which keeps the computer busy, so they come after the others.
+rounds=('copies cuts changes care eight ten' 'trial trial_eight trial_ten' 'live live_updates' 'live_cuts live_eight')
 [ $# = 0 ] || rounds=("$*")
 clean_up() {
   [ -n "${BEDO_TEST_KEEP:-}" ] || docker ps -aq --filter "name=^$RUN-" | xargs -r docker rm -f > /dev/null 2>&1 || true
 }
 trap clean_up EXIT
 
-# The old database: PostgreSQL 17 with a certificate, the project's migrations and about as many rows as the live one.
+certificate() { # certificate <file> <names>
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=test" -keyout "$1.key" -out "$1.csr"
+  openssl x509 -req -in "$1.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile <(printf 'subjectAltName=%s' "$(printf 'DNS:%s\n' "${@:2}" | paste -sd ,)") -out "$1.crt"
+}
 (
   cd "$WORK"
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Test Root' -keyout ca.key -out ca.crt
-  openssl req -newkey rsa:2048 -nodes -subj '/CN=old.example.test' -keyout old.key -out old.csr
-  openssl x509 -req -in old.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile <(echo 'subjectAltName=DNS:old.example.test') -out old.crt
   mkdir site
-  openssl req -newkey rsa:2048 -nodes -subj '/CN=site.example.test' -keyout site/site.key -out site.csr
-  openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile <(echo 'subjectAltName=DNS:*.site.example.test,DNS:files.example.test') -out site/site.crt
-  openssl req -newkey rsa:2048 -nodes -subj '/CN=words-of-the-test.trycloudflare.com' -keyout tunnel.key -out tunnel.csr
-  openssl x509 -req -in tunnel.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile <(echo 'subjectAltName=DNS:words-of-the-test.trycloudflare.com') -out tunnel.crt
+  certificate old old.example.test
+  certificate site/site '*.site.example.test' files.example.test
+  certificate tunnel words-of-the-test.trycloudflare.com
+  certificate live '*.example.test' '*.site.example.test' api.{live,live-updates,live-cuts,live-eight}.site.example.test api.push.apple.com oauth2.googleapis.com fcm.googleapis.com
   mkdir -m 700 gpg
   gpg --homedir gpg --batch --passphrase '' --quick-gen-key 'Somebody Else <else@example.test>' rsa2048 sign never
   gpg --homedir gpg --armor --export > other-key.asc
 ) > "$WORK/tls.log" 2>&1
-docker run -d --name "$RUN-old" -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:17 -c max_connections=200 -c log_connections=on > /dev/null
-for _ in $(seq 1 200); do docker exec "$RUN-old" pg_isready -q -h 127.0.0.1 -U postgres && break; nap 0.2; done
-docker cp -q "$WORK/old.crt" "$RUN-old:/var/lib/postgresql/old.crt"
-docker cp -q "$WORK/old.key" "$RUN-old:/var/lib/postgresql/old.key"
-docker exec "$RUN-old" bash -c "chown postgres:postgres /var/lib/postgresql/old.*; chmod 600 /var/lib/postgresql/old.key
-  psql -U postgres -qAt -c \"alter system set ssl_cert_file = '/var/lib/postgresql/old.crt'\" -c \"alter system set ssl_key_file = '/var/lib/postgresql/old.key'\" -c 'alter system set ssl = on' -c 'select pg_reload_conf()' -c 'create database old'" > /dev/null
-docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$RUN-old" > "$WORK/old.address"
-DATABASE_URL="postgresql://postgres:postgres@$(docker port "$RUN-old" 5432 | head -n 1)/old" node "$ROOT/packages/db/dist/cli.js" migrate > "$WORK/migrate.log"
-docker exec -i "$RUN-old" psql -U postgres -X -q -d old < "$HERE/old-database.sql"
-docker run -d --name "$RUN-site" --user "$(id -u):$(id -g)" -v "$ROOT:/repo:ro" -v "$WORK/site:/site" node:24-slim node /repo/deploy/server/test/site.mjs /site > /dev/null
-docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$RUN-site" > "$WORK/site.address"
+if grep -qvE '^(live.*)?$' < <(tr ' ' '\n' <<< "${rounds[*]}"); then # those of the live site have their own
+  old_server "$RUN-old"
+  docker run -d --name "$RUN-site" --user "$(id -u):$(id -g)" -v "$ROOT:/repo:ro" -v "$WORK/site:/site" node:24-slim node /repo/deploy/server/test/site.mjs /site > /dev/null
+fi
 
 for round in "${rounds[@]}"; do
   running=()
