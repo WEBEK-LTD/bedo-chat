@@ -1,12 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { defaultMigrationsDir, runMigrations } from '../src/index.js';
 import { SiteDatabase } from '../src/move.js';
 import { createTempDatabase, type TempDatabase } from './temp-database.js';
 
-const file = (path: string): Promise<string> => readFile(fileURLToPath(new URL(`../../../${path}`, import.meta.url)), 'utf8');
+const file = (name: string): Promise<string> => readFile(fileURLToPath(new URL(`../../../${name}`, import.meta.url)), 'utf8');
 
 /** One of the two databases, with users of its own: in a real one they are called bedo_api and bedo_copy. */
 export interface SideOfPair {
@@ -25,20 +27,30 @@ export interface SitePair {
   own: SideOfPair;
   /** deploy/server/compare.sql */
   compare: string;
+  /** supabase/migrations */
+  migrations: string;
   drop(): Promise<void>;
+}
+
+/** The site's updates without the newest ones, in a folder of its own. */
+export async function updatesWithout(newest: number): Promise<string> {
+  const all = defaultMigrationsDir();
+  const folder = await mkdtemp(path.join(tmpdir(), 'bedo-updates-'));
+  for (const name of (await readdir(all)).toSorted().slice(0, -newest)) await copyFile(path.join(all, name), path.join(folder, name));
+  return folder;
 }
 
 /**
  * D-76: the old database, which is open, and the one on the server, which is closed and empty. Both are made from the
- * migrations and have docs/owner-sql/site-move-functions.sql.
+ * migrations and have docs/owner-sql/site-move-functions.sql. `updates`: another folder for one of them.
  */
-export async function createSitePair(): Promise<SitePair> {
+export async function createSitePair(updates: { old?: string; own?: string } = {}): Promise<SitePair> {
   const [functions, compare] = await Promise.all([file('docs/owner-sql/site-move-functions.sql'), file('deploy/server/compare.sql')]);
   const roles: string[] = [];
 
-  const side = async (what: string, open: boolean): Promise<SideOfPair> => {
+  const side = async (what: 'old' | 'own', open: boolean): Promise<SideOfPair> => {
     const temp = await createTempDatabase();
-    await runMigrations({ connectionString: temp.url, migrationsDir: defaultMigrationsDir() });
+    await runMigrations({ connectionString: temp.url, migrationsDir: updates[what] ?? defaultMigrationsDir() });
     const owner = new pg.Client({ connectionString: temp.url });
     await owner.connect();
     const mark = `${what}_${randomBytes(4).toString('hex')}`;
@@ -61,6 +73,7 @@ export async function createSitePair(): Promise<SitePair> {
     old,
     own,
     compare,
+    migrations: defaultMigrationsDir(),
     async drop() {
       for (const { owner, temp } of [old, own]) {
         await owner.end();

@@ -1,3 +1,4 @@
+import { statSync, writeFileSync } from 'node:fs';
 import pg from 'pg';
 import { type Equality, makeEqual, MOVE_SESSION, sameStructure } from './equal.js';
 
@@ -31,9 +32,15 @@ const LAST_SESSIONS_MS = 60_000;
 const ANSWER_LIMIT_MS = 120_000;
 
 const GOODBYE_MS = 3_000;
+/** After a refused sign-in nobody tries again for this long. */
+const REFUSED_MS = 10 * 60_000;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const cutOff = (client: pg.Client) => (client as unknown as { connection: { stream: { destroy(): void } } }).connection.stream.destroy();
+
+/** The database does not let this user in, and not only at this moment. */
+const isRefusal = (error: unknown): boolean =>
+  error instanceof pg.DatabaseError && (error.code?.startsWith('28') === true || /authentication|password|tenant|circuit/i.test(error.message));
 
 /** One of the site's two databases, as the server's user sees it. */
 export class SiteDatabase {
@@ -43,11 +50,24 @@ export class SiteDatabase {
     /** What people call it. */
     readonly name: string,
     private readonly config: pg.ClientConfig,
+    /**
+     * A file that is touched when a sign-in was refused. Supabase counts these and shuts an address out that goes on
+     * trying, so whoever comes next waits.
+     */
+    private readonly refused?: string,
   ) {}
+
+  private waitAfterRefusal(): void {
+    const at = this.refused ? statSync(this.refused, { throwIfNoEntry: false })?.mtimeMs : undefined;
+    if (at !== undefined && Math.abs(Date.now() - at) < REFUSED_MS) {
+      throw new Error(`${this.name} refused this server a moment ago; the next try is possible after ${new Date(at + REFUSED_MS).toISOString().slice(11, 16)} UTC`);
+    }
+  }
 
   /** The one connection of this object, a new one after the last was lost. */
   async connection(): Promise<pg.Client> {
     this.client ??= (async () => {
+      this.waitAfterRefusal();
       const client = new pg.Client({ application_name: 'bedo-live', connectionTimeoutMillis: 20_000, query_timeout: ANSWER_LIMIT_MS, keepAlive: true, ...this.config });
       const lost = () => {
         this.client = null;
@@ -60,6 +80,7 @@ export class SiteDatabase {
         await client.query(`${MOVE_SESSION}; set default_transaction_read_only = off`);
         return client;
       } catch (error) {
+        if (this.refused && isRefusal(error)) writeFileSync(this.refused, `${new Date().toISOString()}\n`);
         await client.end().catch(() => undefined);
         throw error;
       }
@@ -99,7 +120,11 @@ export class SiteDatabase {
   }
 
   async stand(): Promise<DatabaseStand> {
-    return this.ask<DatabaseStand & pg.QueryResultRow>('select state, turn, until, as_of as "asOf" from bedo_move.state()');
+    return this.ask<DatabaseStand & pg.QueryResultRow>('select state, turn, until, as_of as "asOf" from bedo_move.state()').catch((error: unknown) => {
+      // No such schema, no such function.
+      const missing = error instanceof pg.DatabaseError && (error.code === '3F000' || error.code === '42883');
+      throw missing ? new Error(`${this.name} does not have the functions for the move yet (docs/owner-sql/site-move-functions.sql)`, { cause: error }) : error;
+    });
   }
 
   /** Closes it for the site and gives the number of this move. The site's sessions go on until endSessions(). */

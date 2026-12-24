@@ -6,7 +6,7 @@
 --
 -- The site works with one of the two databases, and the other one is closed for it: the site's user bedo_api may do
 -- nothing there. The functions belong to the server's user bedo_copy (new-server-read-only-user.sql). It may write into a
--- database with them, but only while that one is closed.
+-- database with them, and run the updates in it that the other one has, but only while it is closed.
 --
 -- IN AN EMERGENCY, when the server is gone for good and the site has to go on with this database, run the second line.
 -- The first one says up to when this database has what was written on the server:
@@ -323,6 +323,18 @@ begin
     execute format('create table app.%I partition of app.messages for values from (%L) to (%L)', to_char(month, '"messages_"YYYY_MM'),
       app.message_partition_bound(month), app.message_partition_bound((month + interval '1 month')::date));
   end loop;
+end
+$$;
+
+-- An update of the site (supabase/migrations) that was run in the other database already. The server has its text from the
+-- site's own source, and looked at whether it is the one that was run there.
+create or replace function bedo_move.run_update(version text, name text, checksum text, statements text) returns void
+language plpgsql volatile security definer set search_path = "$user", public, extensions set client_min_messages = warning as $$
+begin
+  perform bedo_move.take_turns();
+  if (bedo_move.state()).state = 'open' then raise exception 'This database is open: the site works with it'; end if;
+  execute statements;
+  insert into app_meta.schema_migrations (version, name, checksum) values (run_update.version, run_update.name, run_update.checksum);
 end
 $$;
 

@@ -1,12 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { SiteDatabase } from '@bedo/db';
+import { runMigrations, SiteDatabase } from '@bedo/db';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { contentOf, createSitePair, fill, type SitePair } from '../../../packages/db/test/site-pair.js';
-import { Keeper, type KeeperOptions, reportIn, siteSaysIn, type SiteSays } from '../src/server/keeper.js';
+import { Keeper, type KeeperOptions, type KeeperReport, reportIn, siteSaysIn, type SiteSays } from '../src/server/keeper.js';
 import { stateIn } from '../src/server/state.js';
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
@@ -64,6 +64,8 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
   let pair: SitePair;
   let line: Line;
   let folder: string;
+  /** The updates of the site that the server's program knows. */
+  let migrations: string;
   let said: string[] = [];
   /** Where the site stands: what it sees of the two, and what is wrong with it. */
   let site: { serverAway: boolean; silent: boolean; databaseAway: boolean; broken: boolean };
@@ -72,6 +74,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
   const programSays = () => stateIn(path.join(folder, 'state'))();
   const isOpen = async (side: 'old' | 'own') => (await pair[side].owner.query<{ state: string }>('select state from bedo_move.state()')).rows[0]!.state === 'open';
   const report = () => reportIn(folder);
+  const writeReport = (other: Partial<KeeperReport>) => writeFileSync(path.join(folder, 'report.json'), JSON.stringify({ ...report()!, ...other }));
   const diverged = () => path.join(folder, 'diverged');
 
   async function askSite(): Promise<SiteSays | null> {
@@ -96,6 +99,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
       old,
       own,
       compare: pair.compare,
+      migrations,
       folder,
       diverged: diverged(),
       askSite,
@@ -104,16 +108,18 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
       say: (text) => said.push(text.trim()),
       seconds: 60,
       patienceMs: 400,
+      restMs: 0,
+      restTimes: 0,
       ...options,
     });
-    const run = (what: 'keep' | 'move' | 'back') => async () => {
+    const run = (what: 'keep' | 'check' | 'move' | 'back') => async () => {
       try {
         await Keeper.prototype[what].call(made);
       } finally {
         await Promise.all([old.disconnect(), own.disconnect()]);
       }
     };
-    return Object.assign(Object.create(made) as Keeper, { keep: run('keep'), move: run('move'), back: run('back') });
+    return Object.assign(Object.create(made) as Keeper, { keep: run('keep'), check: run('check'), move: run('move'), back: run('back') });
   }
 
   /** Somebody uses the site, wherever it is. */
@@ -132,6 +138,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
 
   beforeAll(async () => {
     pair = await createSitePair();
+    migrations = pair.migrations;
     await fill(pair.old.owner, { people: 12, messages: 4 });
     line = await new Line(new URL(pair.old.copyUrl)).open();
     folder = mkdtempSync(path.join(tmpdir(), 'bedo-keeper-'));
@@ -162,6 +169,72 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     expect(Date.parse(report()!.asOf!)).toBeGreaterThan(Date.parse(first));
   });
 
+  it('says it when the old database does not have the functions yet', async () => {
+    await pair.old.owner.query('alter schema bedo_move rename to not_yet');
+    try {
+      await expect(keeper().keep()).rejects.toThrow('the old database does not have the functions for the move yet (docs/owner-sql/site-move-functions.sql)');
+    } finally {
+      await pair.old.owner.query('alter schema not_yet rename to bedo_move');
+    }
+    expect(report()).toMatchObject({ open: 'old', problem: expect.stringContaining('does not have the functions'), rows: expect.any(Number) });
+    await keeper({ restMs: 60_000 }).keep();
+    expect(report()).toMatchObject({ open: 'old', problem: null });
+  });
+
+  it('leaves the old database in peace for an hour then, but looks every minute where the site is', async () => {
+    const before = report()!;
+    await write('within the hour');
+    await keeper({ restMs: 60_000 }).keep();
+    expect(await has('own', 'within the hour')).toBe(false);
+    expect(report()).toMatchObject({ open: 'old', asOf: before.asOf, rows: before.rows, problem: null });
+    expect(Date.parse(report()!.at)).toBeGreaterThan(Date.parse(before.at));
+    expect(programSays()).toBe('closed');
+
+    // Not when the last try went wrong, or when the hour is over.
+    writeReport({ problem: 'the line was cut', since: before.at });
+    await keeper({ restMs: 60_000 }).keep();
+    expect(await has('own', 'within the hour')).toBe(true);
+    writeReport({ asOf: new Date(Date.now() - 61_000).toISOString() });
+    await write('after the hour');
+    await keeper({ restMs: 60_000 }).keep();
+    expect(await has('own', 'after the hour')).toBe(true);
+  });
+
+  it('looks at everything that a move needs, and closes nothing', async () => {
+    await write('while it looks');
+    await keeper({ restMs: 60_000 }).check();
+    expect(said).toEqual(['The site finds this server', "Both databases are made in the same way, and this server's database has everything"]);
+    await same();
+    await pair.own.owner.query('create index one_more on app.users (created_at)');
+    try {
+      await expect(keeper().check()).rejects.toThrow(/^The two databases are not made in the same way: indexes \d+ /);
+      await expect(keeper().move()).rejects.toThrow(/^NOT moved: The two databases are not made in the same way: .* The site goes on as before\.$/);
+    } finally {
+      await pair.own.owner.query('drop index app.one_more');
+    }
+    expect((await pair.old.owner.query('select state, turn from bedo_move.state()')).rows[0]).toEqual({ state: 'open', turn: null });
+    expect(programSays()).toBe('closed');
+  });
+
+  it('does not ask the old database again for ten minutes when that did not let it in', async () => {
+    const wrong = new URL(pair.old.copyUrl);
+    wrong.password = 'another';
+    const refused = path.join(folder, 'refused');
+    const run = async (url: URL) => {
+      const old = new SiteDatabase('the old database', { connectionString: url.toString() }, refused);
+      await keeper({ old }).keep().finally(() => old.disconnect());
+    };
+    await expect(run(wrong)).rejects.toThrow('password authentication failed');
+    // Also with the right one: whoever is refused again and again is shut out for longer.
+    await expect(run(new URL(pair.old.copyUrl))).rejects.toThrow(/the old database refused this server a moment ago; the next try is possible after \d\d:\d\d UTC/);
+    expect(programSays()).toBe('closed');
+    const elevenMinutesAgo = new Date(Date.now() - 11 * 60_000);
+    utimesSync(refused, elevenMinutesAgo, elevenMinutesAgo);
+    await run(new URL(pair.old.copyUrl));
+    expect(report()).toMatchObject({ open: 'old', problem: null });
+    expect(statSync(refused).mtimeMs).toBe(elevenMinutesAgo.getTime());
+  });
+
   it('moves nothing when the site does not find the server, and closes nothing for that', async () => {
     await write('while there is no way');
     const refused = async (wrong: Partial<typeof site>, why: string) => {
@@ -170,9 +243,9 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
       expect((await pair.old.owner.query('select state, turn from bedo_move.state()')).rows[0]).toEqual({ state: 'open', turn: null });
       expect(programSays()).toBe('closed');
     };
-    await refused({ silent: true }, 'NOT moved: the site does not say how it finds this server');
-    await refused({ serverAway: true }, 'NOT moved: the site does not reach this server');
-    await refused({ databaseAway: true }, 'NOT moved: the site says that its database is away and this server closed');
+    await refused({ silent: true }, 'NOT moved: The site does not say how it finds this server');
+    await refused({ serverAway: true }, 'NOT moved: The site does not reach this server');
+    await refused({ databaseAway: true }, 'NOT moved: The site says that its database is away and this server closed');
     await expect(keeper().back()).rejects.toThrow('The site does not work on this server');
   });
 
@@ -183,10 +256,18 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
   });
 
   it('undoes the move when the two are not the same in the end', async () => {
-    await pair.own.owner.query('create index one_more on app.users (created_at)');
+    // Somebody changes the one on the server in the last moment.
+    const own = new SiteDatabase("this server's database", { connectionString: pair.own.copyUrl });
+    const describeIt = own.describe.bind(own);
+    let looks = 0;
+    own.describe = async (compare) => {
+      if ((looks += 1) === 2) await pair.own.owner.query('create index one_more on app.users (created_at)');
+      return describeIt(compare);
+    };
     try {
-      await expect(keeper().move()).rejects.toThrow(/NOT moved: The two databases are not the same: .* The site goes on with the old database, as before\.$/);
+      await expect(keeper({ own }).move()).rejects.toThrow(/NOT moved: The two databases are not the same: .* The site goes on with the old database, as before\.$/);
     } finally {
+      await own.disconnect();
       await pair.own.owner.query('drop index app.one_more');
     }
     expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
@@ -213,6 +294,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     expect(said).toEqual([
       '1/5 Looking at both databases, and at the way from the site to this server',
       'The site finds this server',
+      "Both databases are made in the same way, and this server's database has everything",
       "2/5 Bringing this server's database up to date, while the site goes on",
       expect.stringMatching(/^\d+ rows, \d+ of them were new or changed$/),
       '3/5 The short stop: nothing is written now, and what people write waits in their app',
@@ -239,9 +321,10 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
   it('says since when the reserve is behind, and why', async () => {
     await pair.own.owner.query("insert into app_meta.schema_migrations (version, name, checksum) values ('29991231000000', 'later', 'x')");
     const before = report()!;
-    await expect(keeper().keep()).rejects.toThrow('The two databases are not made in the same way: only in the first: update 29991231000000');
+    const why = 'The two databases are not made in the same way: only in the first: update 29991231000000_later, which this server does not know yet';
+    await expect(keeper().keep()).rejects.toThrow(why);
     const first = report()!;
-    expect(first).toMatchObject({ open: 'server', asOf: before.asOf, rows: before.rows, problem: 'the old database could not be brought up to date: The two databases are not made in the same way: only in the first: update 29991231000000' });
+    expect(first).toMatchObject({ open: 'server', asOf: before.asOf, rows: before.rows, problem: `the old database could not be brought up to date: ${why}` });
     expect(first.since).toBe(first.at);
     await expect(keeper().keep()).rejects.toThrow();
     expect(report()).toMatchObject({ since: first.since, asOf: before.asOf });
@@ -249,6 +332,36 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     await pair.own.owner.query("delete from app_meta.schema_migrations where version = '29991231000000'");
     await keeper().keep();
     expect(report()).toMatchObject({ problem: null, since: null });
+  });
+
+  it('brings an update that the server got to the old database, and rests the longer the more there is to read', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'bedo-updates-'));
+    cpSync(migrations, folder, { recursive: true });
+    writeFileSync(path.join(folder, '29991231000000_later.sql'), "create table app.later (id int primary key, note text not null default 'from the update'); insert into app.later values (1);");
+    await runMigrations({ connectionString: pair.own.temp.url, migrationsDir: folder });
+    await pair.own.owner.query("insert into app.later values (2, 'on the server')");
+    const known = migrations;
+    migrations = folder;
+    try {
+      await keeper().keep();
+      expect(said).toEqual(['the old database got the update 29991231000000_later']);
+      expect((await pair.old.owner.query('select note from app.later order by id')).rows).toEqual([{ note: 'from the update' }, { note: 'on the server' }]);
+      await same();
+
+      const { milliseconds } = report()!;
+      expect(milliseconds).toBeGreaterThan(0);
+      const lastTime = (secondsAgo: number, took: number) => writeReport({ asOf: new Date(Date.now() - secondsAgo * 1000).toISOString(), milliseconds: took });
+      lastTime(60, 5_000);
+      await write('while it rests');
+      await keeper({ restTimes: 20 }).keep();
+      expect(await has('old', 'while it rests')).toBe(false);
+      lastTime(101, 5_000);
+      await keeper({ restTimes: 20 }).keep();
+      expect(await has('old', 'while it rests')).toBe(true);
+    } finally {
+      migrations = known;
+      for (const side of ['own', 'old'] as const) await pair[side].owner.query("drop table app.later; delete from app_meta.schema_migrations where version = '29991231000000'");
+    }
   });
 
   describe('when the old database does not answer', () => {

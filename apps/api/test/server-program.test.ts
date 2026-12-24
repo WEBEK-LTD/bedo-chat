@@ -4,11 +4,12 @@ import { type AddressInfo, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EnvValidationError } from '@bedo/config';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { BODY_LIMIT_BYTES } from '../src/app.js';
 import { type ApiHandler, clientIp } from '../src/serverless.js';
 import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions, type ServerState } from '../src/server/program.js';
 import { listeningPlace } from '../src/server/run.js';
+import { serverSettings } from '../src/server/settings.js';
 import { stateIn } from '../src/server/state.js';
 
 /** D-73: what is around the API when it runs as a program of its own. The API itself has its own tests. */
@@ -311,6 +312,39 @@ describe('the server that the site works with, or not (D-76)', () => {
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+});
+
+describe('what the program works with (D-76)', () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'bedo-keys-'));
+  const file = path.join(folder, 'keys.json');
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('takes the keys from their file, and what its unit says before them', () => {
+    writeFileSync(file, JSON.stringify({ ACCESS_TOKEN_SECRET: 'from the file', DATABASE_URL: 'the old one', APNS_KEY: '-----BEGIN\nline' }));
+    expect(serverSettings({ BEDO_KEYS_FILE: file, DATABASE_URL: 'this one' })).toEqual({ BEDO_KEYS_FILE: file, ACCESS_TOKEN_SECRET: 'from the file', DATABASE_URL: 'this one', APNS_KEY: '-----BEGIN\nline' });
+    expect(serverSettings({ ACCESS_TOKEN_SECRET: 'x' })).toEqual({ ACCESS_TOKEN_SECRET: 'x' });
+  });
+
+  it('says what is wrong with the file, and never what is in it', () => {
+    const problem = (): string => {
+      try {
+        serverSettings({ BEDO_KEYS_FILE: file });
+      } catch (error) {
+        expect(error).toBeInstanceOf(EnvValidationError);
+        return (error as Error).message;
+      }
+      return 'nothing';
+    };
+    writeFileSync(file, '{"ACCESS_TOKEN_SECRET":"a secr');
+    expect(problem()).toContain('is not complete: the keys of the site have to come to this server first');
+    for (const text of ['["a secret"]', '"a secret"', 'null', '{"ACCESS_TOKEN_SECRET":["a secret"]}']) {
+      writeFileSync(file, text);
+      expect(problem(), text).toContain('is not a list of names and texts');
+      expect(problem()).not.toContain('secr');
+    }
+    rmSync(file);
+    expect(problem()).toContain('is not there');
   });
 });
 

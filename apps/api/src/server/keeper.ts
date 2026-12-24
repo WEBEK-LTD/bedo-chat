@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { makeEqual, settle, type SiteDatabase, transfer } from '@bedo/db';
+import { type Equality, makeEqual, sameUpdates, settle, type SiteDatabase, transfer } from '@bedo/db';
 import { stateIn } from './state.js';
 
 /**
@@ -31,9 +31,10 @@ export function siteSaysIn(text: string): SiteSays | null {
 export interface KeeperReport {
   /** Which database the site works with. */
   open: 'server' | 'old' | null;
-  /** Up to when the other one has everything, and how many rows that are. */
+  /** Up to when the other one has everything, how many rows that are, and how long it took to see to that. */
   asOf: string | null;
   rows: number | null;
+  milliseconds: number | null;
   /** Why the other one has not got the newest, and since when. */
   problem: string | null;
   since: string | null;
@@ -45,6 +46,8 @@ export interface KeeperOptions {
   own: SiteDatabase;
   /** The text of deploy/server/compare.sql. */
   compare: string;
+  /** The folder of the site's updates (supabase/migrations). */
+  migrations: string;
   /** Where `state` (state.ts) and `report.json` are. A restart of the server clears it away. */
   folder: string;
   /** A file that stays, for what must not be forgotten: see keepWhatOnlyThisServerHas(). */
@@ -59,6 +62,13 @@ export interface KeeperOptions {
   seconds?: number;
   /** How long to wait for a database or the site that does not answer. Tests wait less. */
   patienceMs?: number;
+  /** As long as the site works with the old database, the one on this server is brought up to date only this often. */
+  restMs?: number;
+  /**
+   * To see what is new both databases read everything they have. The more that is, the longer they rest: after a second
+   * of work for so many.
+   */
+  restTimes?: number;
 }
 
 /** Changes that one round may leave to the short stop. */
@@ -72,36 +82,57 @@ export class Keeper {
   private readonly say: (line: string) => void;
   private readonly seconds: number;
   private readonly patienceMs: number;
+  private readonly restMs: number;
+  private readonly restTimes: number;
 
   constructor(private readonly options: KeeperOptions) {
     this.say = options.say ?? (() => undefined);
     this.seconds = options.seconds ?? 180;
     this.patienceMs = options.patienceMs ?? 120_000;
+    this.restMs = options.restMs ?? 55 * 60_000;
+    this.restTimes = options.restTimes ?? 20;
   }
 
-  /** Every few minutes, and when the server starts: puts right what was cut off, and brings the other database up to date. */
+  /** Every minute, and when the server starts: puts right what was cut off, and brings the other database up to date. */
   async keep(): Promise<void> {
     const { old, own } = this.options;
     await this.until(() => own.stand(), 'The database on this server does not answer');
-    const open = await this.where();
+    const open = await this.where().catch((error: unknown) => {
+      this.report({ open: reportIn(this.options.folder)?.open ?? null, problem: words(error) });
+      throw error;
+    });
     if (!open) {
       const problem = 'Both databases are closed, and neither of them says that it has the newest data. Nothing was changed.';
       this.report({ open: null, problem });
       throw new Error(problem);
     }
-    await this.update(open, open === old ? own : old);
+    if (!this.isRecent(open)) await this.update(open, open === old ? own : old);
+  }
+
+  /** Everything that has to be right before the site can move to this server. Nothing is closed, and the site goes on. */
+  async check(): Promise<void> {
+    const { old, own, compare } = this.options;
+    if ((await this.where()) !== old) throw new Error('The site works on this server already, or it is not known where it works: bedo-live status');
+    const says = await this.options.askSite();
+    if (!says) throw new Error('The site does not say how it finds this server. Is its newest version online?');
+    if (says.server === 'away') throw new Error('The site does not reach this server');
+    if (says.site !== 'open' || says.server !== 'closed') throw new Error(`The site says that its database is ${says.site} and this server ${says.server}`);
+    this.say('  The site finds this server');
+    await this.update(old, own);
+    const [one, other] = await Promise.all([old.describe(compare), own.describe(compare)]);
+    // People go on writing, so the rows are not compared before the site stands still.
+    const differences = [...new Set([...one, ...other])].filter((line) => !line.startsWith('table ') && !(one.includes(line) && other.includes(line)));
+    if (differences.length > 0) throw new Error(`The two databases are not made in the same way: ${differences.slice(0, 6).join('; ')}`);
+    this.say(`  Both databases are made in the same way, and ${own.name} has everything`);
   }
 
   /** The site moves to this server. If anything goes wrong, it goes on with the old database. */
   async move(): Promise<void> {
     const { old, own } = this.options;
     this.say('1/5 Looking at both databases, and at the way from the site to this server');
-    if ((await this.where()) !== old) throw new Error('The site works on this server already, or it is not known where it works: bedo-live status');
-    const says = await this.options.askSite();
-    if (!says) throw new Error('NOT moved: the site does not say how it finds this server. Is its newest version online?');
-    if (says.server === 'away') throw new Error('NOT moved: the site does not reach this server');
-    if (says.site !== 'open' || says.server !== 'closed') throw new Error(`NOT moved: the site says that its database is ${says.site} and this server ${says.server}`);
-    this.say('  The site finds this server');
+    await this.check().catch((error: unknown) => {
+      throw new Error(`NOT moved: ${words(error)}. The site goes on as before.`, { cause: error });
+    });
     await this.travel(old, own);
     this.say('5/5 The old database goes on as a reserve');
     await this.updateAndSay(own, old);
@@ -115,6 +146,28 @@ export class Keeper {
     await this.travel(own, old);
     this.say('5/5 The database on this server goes on beside it');
     await this.updateAndSay(old, own);
+  }
+
+  /** The old database has a site to run as long as it is the live one, so it is not read every minute then. */
+  private isRecent(open: SiteDatabase): boolean {
+    const where = this.nameOf(open);
+    const last = reportIn(this.options.folder);
+    if (last?.open !== where || last.problem || !last.asOf) return false;
+    const rest = Math.max(this.restTimes * (last.milliseconds ?? 0), where === 'old' ? this.restMs : 0);
+    if (Date.now() - Date.parse(last.asOf) >= rest) return false;
+    this.report({ open: where, problem: null });
+    return true;
+  }
+
+  private nameOf(database: SiteDatabase): 'server' | 'old' {
+    return database === this.options.own ? 'server' : 'old';
+  }
+
+  /** Gives `to` the updates and the rows that only `from` has. */
+  private async equalize(from: SiteDatabase, to: SiteDatabase): Promise<Equality> {
+    const updates = await sameUpdates(await from.connection(), await to.connection(), this.options.migrations);
+    if (updates.length > 0) this.say(`  ${to.name} got ${updates.length === 1 ? 'the update' : 'the updates'} ${updates.join(', ')}`);
+    return makeEqual(await from.connection(), await to.connection());
   }
 
   private async updateAndSay(open: SiteDatabase, other: SiteDatabase): Promise<void> {
@@ -131,7 +184,7 @@ export class Keeper {
     const { own, compare } = this.options;
     this.say(`2/5 Bringing ${to.name} up to date, while the site goes on`);
     for (let round = 1; round <= MOST_ROUNDS; round += 1) {
-      const { rows, changes } = await makeEqual(await from.connection(), await to.connection());
+      const { rows, changes } = await this.equalize(from, to);
       const added = changes.reduce((sum, change) => sum + change.added, 0);
       this.say(`  ${rows} rows, ${added} of them were new or changed`);
       if (added <= FEW_CHANGES) break;
@@ -244,12 +297,12 @@ export class Keeper {
 
   /** Gives `other` what `open` has, and writes down how that went. */
   private async update(open: SiteDatabase, other: SiteDatabase): Promise<void> {
-    const { own } = this.options;
-    const where = open === own ? 'server' : 'old';
+    const where = this.nameOf(open);
     try {
-      if (other === own) await this.keepWhatOnlyThisServerHas();
-      const { rows, asOf } = await makeEqual(await open.connection(), await other.connection());
-      this.report({ open: where, asOf: asOf.toISOString(), rows, problem: null });
+      if (other === this.options.own) await this.keepWhatOnlyThisServerHas();
+      const began = Date.now();
+      const { rows, asOf } = await this.equalize(open, other);
+      this.report({ open: where, asOf: asOf.toISOString(), rows, milliseconds: Date.now() - began, problem: null });
     } catch (error) {
       await Promise.all([open.abandon(), other.abandon()]);
       this.report({ open: where, problem: `${other.name} could not be brought up to date: ${words(error)}` });
@@ -322,7 +375,7 @@ export class Keeper {
     const before = reportIn(this.options.folder);
     const same = before?.open === now.open ? before : null;
     const since = now.problem ? (same?.since ?? at) : null;
-    this.write('report.json', `${JSON.stringify({ asOf: same?.asOf ?? null, rows: same?.rows ?? null, ...now, since, at } satisfies KeeperReport)}\n`);
+    this.write('report.json', `${JSON.stringify({ asOf: same?.asOf ?? null, rows: same?.rows ?? null, milliseconds: same?.milliseconds ?? null, ...now, since, at } satisfies KeeperReport)}\n`);
   }
 
   /** The whole file, or the one before it. */

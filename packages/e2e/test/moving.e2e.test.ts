@@ -216,9 +216,10 @@ describe.runIf(enabled).each([
       await expect.poll(() => messages(page).getByText(/^Not sent/).count()).toBe(0);
       expect(await page.evaluate(() => 'sameApp' in window)).toBe(true);
     }
-    // On the way both databases were used, and now they have the same.
+    // On the way both databases were used. With the look before the next move they have the same again.
     expect(there.said + back.said).not.toContain('Found:');
-    expect((await stack.move.run('keep')).worked).toBe(true);
+    const look = await stack.move.run('check');
+    expect(look, look.said).toMatchObject({ worked: true });
     expect(await stored(stack.move.serverUrl)).toEqual(await stored(stack.ownerUrl));
   });
 });

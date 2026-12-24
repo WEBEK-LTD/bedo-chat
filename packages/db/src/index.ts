@@ -1,5 +1,5 @@
 export * from './database.js';
-export { type Equality, makeEqual, StructureError, type TableChange } from './equal.js';
+export { type Equality, makeEqual, sameUpdates, StructureError, type TableChange } from './equal.js';
 export { type DatabaseStand, type DatabaseState, settle, type Settled, SiteDatabase, transfer, type TransferOptions } from './move.js';
 export { SUPABASE_ROOT_CA_2021, SUPABASE_ROOT_CA_2021_SHA256 } from './supabase-ca.js';
 export {

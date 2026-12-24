@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { EnvValidationError } from '@bedo/config';
 import { Logger } from '@nestjs/common';
@@ -18,7 +19,10 @@ export function listeningPlace(env: Record<string, string | undefined>, pid: num
   return /^\d+$/.test(place) ? { host: '127.0.0.1', port: Number(place) } : { path: place };
 }
 
-/** Starts a program and ends it when it is told to, after what it is still doing. */
+/**
+ * Starts a program and ends it when it is told to, after what it is still doing. From the moment that it takes requests
+ * its number is in BEDO_READY_FILE: systemd waits for that before it goes on, for example to the next one of two.
+ */
 export async function run(create: () => { server: Server; close(): Promise<void> } | Promise<{ server: Server; close(): Promise<void> }>): Promise<void> {
   const logger = new Logger('Server');
   try {
@@ -28,7 +32,10 @@ export async function run(create: () => { server: Server; close(): Promise<void>
       logger.error(`The program cannot listen: ${error.message}`);
       process.exit(1);
     });
-    program.server.listen(place, () => logger.log('Ready'));
+    program.server.listen(place, () => {
+      if (process.env.BEDO_READY_FILE) writeFileSync(process.env.BEDO_READY_FILE, `${process.pid}\n`);
+      logger.log('Ready');
+    });
     for (const signal of ['SIGTERM', 'SIGINT'] as const) {
       process.once(signal, () => {
         void program.close().then(

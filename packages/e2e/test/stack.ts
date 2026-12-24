@@ -557,7 +557,7 @@ export interface Move {
   /** The site works with this place's database from now on. */
   open(where: Place): Promise<void>;
   /** All of it by the server's own program (apps/api/src/server/keeper-main.ts): whether that worked, and what it said. */
-  run(what: 'keep' | 'move' | 'back'): Promise<{ worked: boolean; said: string }>;
+  run(what: 'keep' | 'check' | 'move' | 'back'): Promise<{ worked: boolean; said: string }>;
 }
 
 type Place = 'site' | 'server';
@@ -653,9 +653,12 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     start('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(NEXT_PORT), '-H', '127.0.0.1'], path.join(repoRoot, 'apps/web'), { NODE_ENV: 'production', ...apiEnvironment }, serverOutput),
   ];
   if (moved || options.move) {
-    processes.push(
-      start('node', ['dist/server/main.js'], path.join(repoRoot, 'apps/api'), { NODE_ENV: 'production', BEDO_LISTEN: String(PROGRAM_PORT), BEDO_STATE_FILE: stateFile, ...apiEnvironment, DATABASE_URL: signedIn(serverLogin, serverDb) }, serverOutput),
-    );
+    // As on the server: the site's keys come from a file, and what is the server's own counts for more.
+    const { NODE_EXTRA_CA_CERTS, ...keys } = apiEnvironment;
+    const keysFile = path.join(stateFolder, 'keys.json');
+    writeFileSync(keysFile, JSON.stringify(keys), { mode: 0o600 });
+    const own = { NODE_ENV: 'production', NODE_EXTRA_CA_CERTS, BEDO_LISTEN: String(PROGRAM_PORT), BEDO_KEYS_FILE: keysFile, BEDO_STATE_FILE: stateFile, DATABASE_URL: signedIn(serverLogin, serverDb) };
+    processes.push(start('node', ['dist/server/main.js'], path.join(repoRoot, 'apps/api'), own, serverOutput));
   }
 
   const site = await startNetlifySite(SITE_PORT, `http://127.0.0.1:${NEXT_PORT}`, edge ? { secret: accessTokenSecret } : null);
@@ -708,6 +711,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
           BEDO_OLD: places.site.copy,
           BEDO_OWN: places.server.copy,
           BEDO_COMPARE_SQL: path.join(repoRoot, 'deploy/server/compare.sql'),
+          BEDO_MIGRATIONS: path.join(repoRoot, 'supabase/migrations'),
           BEDO_STATE_FOLDER: stateFolder,
           BEDO_KEPT: stateFolder,
         };

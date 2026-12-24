@@ -13,7 +13,7 @@ import { Keeper, siteSaysIn } from './keeper.js';
  * D-76: keeper.ts as a program of the owner's server (deploy/server/live). It works as the user of the copies, who may
  * read the old database, and write into one of the two only while the site does not work with it.
  *
- *   keeper-main.js keep | move | back
+ *   keeper-main.js keep | check | move | back
  */
 
 const wanted = (name: string): string => {
@@ -28,7 +28,7 @@ const passwordIn = (file: string): string => {
   return line.slice(line.lastIndexOf(':') + 1).trim();
 };
 
-function database(name: string, address: string, { pass, ca }: { pass?: string; ca?: string } = {}): SiteDatabase {
+function database(name: string, address: string, { pass, ca, refused }: { pass?: string; ca?: string; refused?: string } = {}): SiteDatabase {
   const config: pg.ClientConfig = { connectionString: address };
   if (pass) {
     // The address itself has none, and it would count for more than what is given beside it.
@@ -37,7 +37,7 @@ function database(name: string, address: string, { pass, ca }: { pass?: string; 
     config.connectionString = url.toString();
   }
   if (ca) config.ssl = { ca: readFileSync(ca, 'utf8'), rejectUnauthorized: true };
-  return new SiteDatabase(name, config);
+  return new SiteDatabase(name, config, refused);
 }
 
 const SITE_LIMIT_MS = 20_000;
@@ -68,18 +68,20 @@ async function siteAnswer(site: URL, address: string | undefined, question: stri
 
 async function main(): Promise<void> {
   const what = process.argv[2];
-  if (what !== 'keep' && what !== 'move' && what !== 'back') throw new Error('keep, move or back?');
+  if (what !== 'keep' && what !== 'check' && what !== 'move' && what !== 'back') throw new Error('keep, check, move or back?');
   const site = new URL(wanted('BEDO_SITE'));
   const kept = wanted('BEDO_KEPT');
   const ownAddress = wanted('BEDO_OWN');
   const ask = (question: string) => siteAnswer(site, process.env.BEDO_SITE_ADDRESS, question);
-  const old = database('the old database', wanted('BEDO_OLD'), { pass: process.env.BEDO_OLD_PASS, ca: process.env.BEDO_OLD_CA });
+  // The copies (bedo-copy) sign in there with the same key, and wait after a refusal too: the file is theirs.
+  const old = database('the old database', wanted('BEDO_OLD'), { pass: process.env.BEDO_OLD_PASS, ca: process.env.BEDO_OLD_CA, refused: process.env.BEDO_REFUSED });
   const own = database("this server's database", ownAddress);
 
   const keeper = new Keeper({
     old,
     own,
     compare: await readFile(wanted('BEDO_COMPARE_SQL'), 'utf8'),
+    migrations: wanted('BEDO_MIGRATIONS'),
     folder: wanted('BEDO_STATE_FOLDER'),
     diverged: path.join(kept, 'diverged'),
     async askSite() {

@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { readMigrationFiles } from './migrator.js';
 
 /**
  * D-76: gives a closed database of the site exactly what the other one has. Only what is different travels, so the last
@@ -62,6 +63,11 @@ async function structureOf(client: pg.ClientBase): Promise<Set<string>> {
   return new Set(rows.map(({ line }) => line));
 }
 
+async function structureSum(client: pg.ClientBase): Promise<string> {
+  const { rows } = await client.query<{ sum: string }>(`select md5(string_agg(line, e'\\n' order by line collate "C")) as sum from bedo_move.structure() line`);
+  return rows[0]!.sum;
+}
+
 const MONTH = 'month ';
 
 /**
@@ -69,6 +75,9 @@ const MONTH = 'month ';
  * works with. Anything else that one has and the other not is a mistake.
  */
 export async function sameStructure(from: pg.ClientBase, to: pg.ClientBase): Promise<void> {
+  // Every minute it is the same as before, and the whole list would be most of what travels then.
+  const [one, other] = await Promise.all([structureSum(from), structureSum(to)]);
+  if (one === other) return;
   const [wanted, there] = await Promise.all([structureOf(from), structureOf(to)]);
   const missing = [...wanted].filter((line) => !there.has(line));
   const months = missing.filter((line) => line.startsWith(MONTH)).map((line) => line.slice(MONTH.length));
@@ -79,6 +88,32 @@ export async function sameStructure(from: pg.ClientBase, to: pg.ClientBase): Pro
   ];
   if (differences.length > 0) throw new StructureError(differences);
   if (months.length > 0) await to.query('select bedo_move.add_months($1)', [months]);
+}
+
+/**
+ * Runs in `to` the updates of the site that only `from` has: the owner ran them there, or the server did when it took a
+ * new version of the site. Their text is in the source that the server's program was made of. Says which ones they were.
+ */
+export async function sameUpdates(from: pg.ClientBase, to: pg.ClientBase, migrationsDir: string): Promise<string[]> {
+  const all = 'select version, name, checksum from app_meta.schema_migrations order by version';
+  type Update = { version: string; name: string; checksum: string };
+  const [wanted, there] = await Promise.all([from.query<Update>(all), to.query<Update>(all)]);
+  const known = new Set(there.rows.map(({ version }) => version));
+  const missing = wanted.rows.filter(({ version }) => !known.has(version));
+  if (missing.length === 0) return [];
+  const files = new Map((await readMigrationFiles(migrationsDir)).map((file) => [file.version, file]));
+  // Nothing is begun that cannot be brought to its end.
+  const updates = missing.map(({ version, name, checksum }) => {
+    const file = files.get(version);
+    if (!file) throw new StructureError([`only in the first: update ${version}_${name}, which this server does not know yet`]);
+    if (file.checksum !== checksum) throw new StructureError([`update ${version}_${name} is not the one that this server knows`]);
+    return file;
+  });
+  for (const { version, name, checksum, sql, transactional } of updates) {
+    // Nobody uses `to`, so nobody has to go on working beside a new index.
+    await to.query('select bedo_move.run_update($1, $2, $3, $4)', [version, name, checksum, transactional ? sql : sql.replace(/\bconcurrently\b/gi, '')]);
+  }
+  return updates.map(({ version, name }) => `${version}_${name}`);
 }
 
 /** Which of these groups are not the same in both. Only what is needed for that goes from the first to the second. */

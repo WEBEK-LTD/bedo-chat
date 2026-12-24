@@ -66,8 +66,8 @@ describe.runIf(enabled)('two databases of the site are made equal (real Postgres
       await pair.old.owner.query(`
         update app.users set name = 'Someone else' where phone in ('+61400000007', '+61400000008');
         insert into app.users (phone, name) values ('+61499999999', 'New');
-        delete from app.update_log where seq = 3 and user_id in (select id from app.users order by id limit 5);
-        update app.update_log set data = '{}' where seq = 60 and user_id = (select id from app.users order by id limit 1);
+        delete from app.update_log where seq = 3 and user_id in (select id from app.users where name <> 'New' order by id limit 5);
+        update app.update_log set data = '{}' where seq = 60 and user_id = (select id from app.users where name <> 'New' order by id limit 1);
         insert into app.site_checks (kind, ok, database_ms) select 'heartbeat', true, n from generate_series(1, 7) n;
         update app.every_type set words = null where "The key" = 'nothing';
         update app.every_type set words = '' where "The key" = 'nothing';
