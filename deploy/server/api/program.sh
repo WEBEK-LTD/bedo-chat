@@ -38,8 +38,17 @@ name_of_release() { # the fingerprint of everything that a release is made of
   { echo "$NODE $PNPM"; cat "$TOOLS/build.sh"; cd "$SOURCE" && find "${PARTS[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -c 1-12
 }
 
+# A folder is complete when it has the file "complete", with the checksums of all its files. It is written when they are
+# on the disk, so no loss of power leaves empty ones behind it.
+is_complete() { [ -s "$1/complete" ] && (cd "$1" && sha256sum --quiet --status -c complete); } # is_complete <folder>
+say_complete() { # say_complete <folder>
+  (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$1.sums"
+  sync -f "$1"
+  mv "$1.sums" "$1/complete"
+}
+
 bring_node() {
-  if [ -e "$PROGRAM/node/$NODE/complete" ]; then
+  if is_complete "$PROGRAM/node/$NODE"; then
     echo '  already here'
     return
   fi
@@ -47,7 +56,7 @@ bring_node() {
   mkdir "$WORKSHOP/node"
   tar -xzf "$WORKSHOP/node.tar.gz" -C "$WORKSHOP/node" --strip-components=1 --no-same-owner --no-same-permissions
   "$WORKSHOP/node/bin/node" --version > /dev/null || stop 'this Node.js does not run on this system.'
-  touch "$WORKSHOP/node/complete"
+  say_complete "$WORKSHOP/node"
   rm -rf "${PROGRAM:?}/node/$NODE"
   mv "$WORKSHOP/node" "$PROGRAM/node/$NODE"
   echo '  with the checksum it has to have'
@@ -56,7 +65,7 @@ bring_node() {
 bring_program() { # makes the program, unless this version of it is here. It is in $RELEASE then
   local name folder proxy part
   RELEASE=$PROGRAM/releases/$(name_of_release)
-  if [ -e "$RELEASE/complete" ]; then
+  if is_complete "$RELEASE"; then
     echo '  already here'
     return
   fi
@@ -70,7 +79,10 @@ bring_program() { # makes the program, unless this version of it is here. It is 
   folder=/var/cache/$name
   proxy=()
   for part in https_proxy no_proxy; do [ -z "${!part:-}" ] || proxy+=("--setenv=$part=${!part}"); done
-  clear_away() { rm -rf "/var/cache/private/${PROGRAM##*/}-build" "/var/cache/${PROGRAM##*/}-build"; }
+  clear_away() { # also one that goes on without the window in which it began
+    systemctl stop "${PROGRAM##*/}-build.service" > /dev/null 2>&1 || true
+    rm -rf "/var/cache/private/${PROGRAM##*/}-build" "/var/cache/${PROGRAM##*/}-build"
+  }
   clear_away
   tar -C "$SOURCE" -c "${PARTS[@]}" |
     systemd-run --quiet --wait --pipe --collect "--unit=$name" -p DynamicUser=yes "-pCacheDirectory=$name" -p CacheDirectoryMode=0700 \
@@ -89,7 +101,7 @@ bring_program() { # makes the program, unless this version of it is here. It is 
     [ -e "$WORKSHOP/made/release/$part" ] || stop "the program was made, but $part is not in it."
   done
   ln -s "$PROGRAM/node/$NODE/bin/node" "$WORKSHOP/made/release/node"
-  touch "$WORKSHOP/made/release/complete"
+  say_complete "$WORKSHOP/made/release"
   rm -rf "$RELEASE"
   mv "$WORKSHOP/made/release" "$RELEASE"
   echo "  ${RELEASE##*/}, $(du -sm "$RELEASE" | cut -f 1) MB"
@@ -102,6 +114,7 @@ bring_cloudflared() {
   fi
   get "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED/cloudflared-linux-amd64" "$WORKSHOP/cloudflared" sha256sum "$CLOUDFLARED_SHA256"
   chmod 0755 "$WORKSHOP/cloudflared"
+  sync "$WORKSHOP/cloudflared"
   mv "$WORKSHOP/cloudflared" "$PROGRAM/cloudflared"
   echo '  with the checksum it has to have'
 }

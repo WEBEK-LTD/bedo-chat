@@ -8,6 +8,7 @@ CONFIG=/etc/bedo-live
 KEEPER=/run/bedo-live-keeper # what this server says about itself, and what the last look at both databases found
 CURRENT=$PROGRAM/current
 UPDATES=$PROGRAM/updates.json
+CHANGING=$PROGRAM/changing # there while one version takes the place of another; in it, the one that worked before
 PROGRAMS=(bedo-live@1.service bedo-live@2.service)
 LINKS=(bedo-live-link@1.service bedo-live-link@2.service)
 
@@ -31,7 +32,7 @@ says_yes() { # says_yes <question>: only yes or no is an answer. Nobody at the k
 settings() { # what the installers wrote down: of the copies, and of the live site
   # shellcheck source=/dev/null
   . /etc/bedo-db/copy.conf # FILES (the copies), OLD_HOST, OLD_PORT, OLD_DATABASE, OLD_USER, SITE_HOST, SITE_ADDRESS
-  DATA='' LINK_HOST='' SOURCE_AT=''
+  DATA='' LINK_HOST='' SOURCE_AT=https://github.com/WEBEK-LTD/bedo-chat
   # shellcheck source=/dev/null
   [ ! -r "$CONFIG/live.conf" ] || . "$CONFIG/live.conf"
 }
@@ -119,6 +120,18 @@ point_to() { # point_to <release>: what starts from now on is this version. One 
   mv -T "$CURRENT.new" "$CURRENT"
 }
 
+keeper_runs() { # does the program that keeps the two databases equal come to its end? It writes a report then, whatever it found
+  local before try
+  before=$(stat -c '%i %y' "$KEEPER/report.json" 2> /dev/null || true)
+  for try in 1 2 3; do
+    [ ! -d "$KEEPER" ] || flock -w 900 "$KEEPER" true || true # while another look goes on, this one has nothing to do
+    systemctl start bedo-live-keep.service 2> /dev/null || true
+    [ "$(stat -c '%i %y' "$KEEPER/report.json" 2> /dev/null || true)" = "$before" ] || return 0
+    sleep "$try"
+  done
+  return 1
+}
+
 put_in_place() { # the program in $RELEASE takes the place of the one that works here, and nobody notices it
   local before line said stand
   while_nothing_moves
@@ -136,15 +149,24 @@ put_in_place() { # the program in $RELEASE takes the place of the one that works
     while IFS= read -r line; do echo "  $line"; done <<< "$said"
   fi
   [ "$stand" = none ] || own bedo -f "$RELEASE/sql/site-move-functions.sql" > /dev/null
-  before=$(readlink "$CURRENT" || true)
+  before=$(cat "$CHANGING" 2> /dev/null || true) # one that was cut off here did not come to its end
+  [ -n "$before" ] || before=$(readlink "$CURRENT" || true)
+  echo "$before" > "$CHANGING"
   point_to "$RELEASE"
-  if ! one_by_one "${PROGRAMS[@]}"; then
-    journalctl -u "${PROGRAMS[0]}" -n 20 --no-pager -o cat >&2 || true
-    if [ -n "$before" ] && [ "$before" != "$RELEASE" ]; then
-      point_to "$before"
-      one_by_one "${PROGRAMS[@]}" || true
-    fi
-    stop 'the program does not start; the lines above say why. The one before it goes on.'
-  fi
+  one_by_one "${PROGRAMS[@]}" || does_not_run "$before" "${PROGRAMS[0]}" 'the program does not start'
   go_on
+  echo "  The site's program runs, twice"
+  keeper_runs || does_not_run "$before" bedo-live-keep.service 'the program that keeps the two databases equal does not run'
+  rm -f "$CHANGING"
+}
+does_not_run() { # does_not_run <the version before> <unit> <what is wrong>: the version before goes on, if there is one
+  local more=''
+  journalctl -u "$2" -n 20 --no-pager -o cat >&2 || true
+  if [ "$1" != "$RELEASE" ] && [ -e "$1/complete" ]; then
+    point_to "$1"
+    one_by_one "${PROGRAMS[@]}" || true
+    more=' The one before it goes on.'
+  fi
+  rm -f "$CHANGING"
+  stop "$3; the lines above say why.$more"
 }

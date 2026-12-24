@@ -28,12 +28,14 @@ settings
 # --- the site's way between the two databases --------------------------------------------------------------------------
 
 run_keeper() { # run_keeper <check, move or back>: shows what it says. It belongs to the system, not to this window
-  local unit=bedo-live-keeper@$1.service cursor follow ok=yes
+  local unit=bedo-live-keeper@$1.service cursor follow ok=yes left='It goes on without this window. To see how it ended: bedo-live status'
+  [ "$1" != check ] || left='This was only a look, and nothing was changed.'
   systemctl reset-failed "$unit" 2> /dev/null || true
   cursor=$(journalctl -q -n 0 --show-cursor | sed -n 's/^-- cursor: //p')
-  journalctl -q -f --no-tail -o cat ${cursor:+"--after-cursor=$cursor"} "_SYSTEMD_UNIT=$unit" 2> /dev/null &
+  # It hears nothing of Ctrl-C, and may not keep the installer's lock then.
+  journalctl -q -f --no-tail -o cat ${cursor:+"--after-cursor=$cursor"} "_SYSTEMD_UNIT=$unit" 2> /dev/null 9>&- &
   follow=$!
-  [ "$1" = check ] || trap 'kill "$follow" 2> /dev/null; printf "\nIt goes on without this window. To see how it ended: bedo-live status\n"; exit 130' INT
+  trap 'kill "$follow" 2> /dev/null; printf "\n%s\n" "$left"; exit 130' INT
   systemctl start "$unit" 2> /dev/null || ok=no
   sleep 1
   kill "$follow" 2> /dev/null || true
@@ -92,6 +94,16 @@ check() {
   [ -z "$wrong" ]
 }
 
+went_wrong() { # a move, or a way back, that did not end as it should
+  local now='The next look at both databases, in a minute, puts it right.'
+  case $(stand_here 2> /dev/null || true) in
+    open) now='The site works on this server.' ;;
+    closed) now='The site works with the old database.' ;;
+  esac
+  printf '\nThat did not end as it should; the lines above say why. %s\nTo see how things are: bedo-live status\n' "$now" >&2
+  exit 1
+}
+
 move() {
   ! works_here || stop 'the site works on this server already.'
   check || stop 'something above is not right yet, so the site was not moved. It goes on as before.'
@@ -102,10 +114,7 @@ move() {
 END
   says_yes 'Move it now?' || { printf '\nNothing was moved.\n'; exit 1; }
   echo
-  if ! run_keeper move; then
-    printf '\nThe site was not moved. Where it is now: bedo-live status\n' >&2
-    exit 1
-  fi
+  run_keeper move || went_wrong
   printf '\nMOVED. The site works on this server now, and the old database gets everything that is new every minute.\n'
 }
 
@@ -118,22 +127,32 @@ back() {
 END
   says_yes 'Go back now?' || { printf '\nNothing was changed.\n'; exit 1; }
   echo
-  if ! run_keeper back; then
-    printf '\nThe site did not go back. Where it is now: bedo-live status\n' >&2
-    exit 1
-  fi
+  run_keeper back || went_wrong
   printf '\nBACK. The site works with the old database again. This server stays ready beside it.\n'
 }
 
 status() {
   local unit running=0 ways=0
   echo 'The Bedo Family site:'
-  if [ -e "$CURRENT/dist/server/status-main.js" ]; then "$CURRENT/node" "$CURRENT/dist/server/status-main.js" "$KEEPER" "$UPDATES"; else echo '  Its program is not here yet. Run the installer.'; fi
+  if [ -e "$CURRENT/dist/server/status-main.js" ]; then
+    as_program "bedo-live-status-$$" "$CURRENT" status-main.js "$KEEPER" "$UPDATES" < /dev/null || true
+  else
+    echo '  Its program is not here yet. Run the installer.'
+  fi
   for unit in "${PROGRAMS[@]}"; do ! systemctl is-active --quiet "$unit" || running=$((running + 1)); done
   for unit in "${LINKS[@]}"; do ! systemctl is-active --quiet "$unit" || ways=$((ways + 1)); done
   echo 'On this server:'
   echo "  Database: $(systemctl is-active bedo-live-db.service || true). Program: $running of ${#PROGRAMS[@]} run. Way from the website ($LINK_HOST): $ways of ${#LINKS[@]} run."
   [ ! -d "$DATA" ] || echo "  Free space: $(($(df -Pm "$DATA" | awk 'NR == 2 { print $4 }') / 1024)) GB."
+  if [ "$running" -lt ${#PROGRAMS[@]} ] || [ "$ways" -lt ${#LINKS[@]} ] || ! systemctl is-active --quiet bedo-live-db.service; then
+    cat << END
+  NOT WELL: not everything runs. Look again in a minute. If it stays like this, the installer puts it right. It asks for
+  nothing that is here already:
+
+rm -rf /root/bedo-live && mkdir -p /root/bedo-live && curl -fsSL ${SOURCE_AT/github.com/codeload.github.com}/tar.gz/main | tar xz -C /root/bedo-live --strip-components=1 && bash /root/bedo-live/deploy/server/live/install.sh
+
+END
+  fi
 }
 
 # --- what it needs -----------------------------------------------------------------------------------------------------
@@ -147,6 +166,7 @@ write_keys() { # write_keys <program>: what it writes, with this standard input,
 }
 use_new_keys() { # they take the place of the ones that are here. When the program does not start with them, those come back
   [ ! -e "$CONFIG/keys.json" ] || cp -p "$CONFIG/keys.json" "$CONFIG/keys.before"
+  sync "$NEW_KEYS" # a loss of power may leave the ones before, or these, and nothing else
   mv "$NEW_KEYS" "$CONFIG/keys.json"
   if systemctl is-active --quiet "${PROGRAMS[@]}" && ! one_by_one "${PROGRAMS[@]}"; then
     journalctl -u "${PROGRAMS[0]}" -n 10 --no-pager -o cat >&2 || true
@@ -162,7 +182,10 @@ use_new_keys() { # they take the place of the ones that are here. When the progr
 keys() {
   only_one_or_stop
   # The website asks this server then, which has no others than these.
-  ! { [ -s "$CONFIG/keys.json" ] && works_here; } || stop 'the site works on this server, with the keys that are here. To give one of them another value: bedo-live key NAME'
+  if works_here; then
+    [ ! -s "$CONFIG/keys.json" ] || stop 'the site works on this server, with the keys that are here. To give one of them another value: bedo-live key NAME'
+    stop 'the website can give its keys only while the site works with the old database. First: bedo-live back'
+  fi
   [ -s /etc/bedo-db/site.token ] || stop 'this server is not connected with the Admin Dashboard yet (Server copies -> Connect a server).'
   # Root opens the two files; the program gets them open, and can enter neither of the two folders.
   write_keys keys-main.js < /etc/bedo-db/site.token || exit 1
@@ -247,6 +270,7 @@ ingress:
     service: unix:/run/bedo-live/program.sock
   - service: http_status:404
 END
+  sync "$CONFIG/link.json" "$CONFIG/link.yml"
   rm -rf "$home" # also what Cloudflare allowed: from now on this server can do no more there than use this one way
   trap - EXIT
   echo "  $LINK_HOST leads to this server now"
@@ -254,7 +278,7 @@ END
 }
 
 remove() {
-  local name stand=none
+  local name stand=none kept
   only_one_or_stop
   while_nothing_moves
   if [ -n "$DATA" ] && [ -e "$DATA/data" ]; then
@@ -264,11 +288,18 @@ remove() {
     closed | none) ;;
     *) stop 'the site works on this server, or is on its way. It has to go back first: bedo-live back' ;;
   esac
+  # Somebody opened the old database while this server was gone. What was written here last may be nowhere else (keeper.ts).
+  [ ! -e "$DATA/kept/diverged" ] || stop "something may be only in this server's database. The next look at both databases writes it into a file. Try again in a few minutes, and see: bedo-live status"
+  kept=$(find "$DATA/kept" -name 'kept-*.dump' 2> /dev/null || true)
   cat << 'END'
   This takes the program, its keys, its settings and this server's database of the live site away. The site goes on with
   the old database, and the copies on this server (bedo-copy) stay.
 END
   says_yes 'Take it away?' || { printf '\nNothing was changed.\n'; exit 1; }
+  if [ -n "$kept" ]; then # to the copies, which stay
+    runuser -u bedo-db -- mkdir -p -m 0700 "$FILES/kept" && runuser -u bedo-db -- find "$DATA/kept" -name 'kept-*.dump' -exec mv -t "$FILES/kept" {} + ||
+      stop "what is kept in $DATA/kept could not be brought to $FILES/kept. Nothing was taken away."
+  fi
   systemctl disable --quiet --now bedo-live-update.timer bedo-live-keep.timer "${LINKS[@]}" bedo-live.socket "${PROGRAMS[@]}" bedo-live-db.service 2> /dev/null || true
   go_on
   systemctl stop 'bedo-live*' 2> /dev/null || true
@@ -283,6 +314,7 @@ END
 It is gone. At Cloudflare the entry for $LINK_HOST (DNS -> Records) and the tunnel whose name begins with bedo-live
 (Networks -> Tunnels) are left. They lead nowhere, and can be deleted there.
 END
+  [ -z "$kept" ] || printf 'What was only on this server when the site went on with the old database is kept in %s/kept.\n' "$FILES"
 }
 
 case ${1:-} in

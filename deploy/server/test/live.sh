@@ -5,8 +5,10 @@
 # live/people.mjs plays people who write all the time. Only what the installers fetch comes from the internet.
 #
 #   live           from the first line to the last: what has to be there first, the installer with its questions, the
-#                  check, the move and the way back while people write, restarts, and taking it away again
-#   live_updates   newer versions by themselves: a good one, one that cannot be made, one that does not start
+#                  check, the move and the way back while people write, restarts, the installer again (also when the site
+#                  is down on this server), and taking it away again
+#   live_updates   newer versions by themselves: a good one, one that cannot be made, one that does not start, one that
+#                  was cut off in the middle
 #   live_cuts      moves that are cut off at any moment: the power, the network, the programs, the two databases,
 #                  Cloudflare. BEDO_TEST_CUTS=<how many>
 #   live_eight     the short way on release 8, where root also has a strict umask
@@ -145,9 +147,11 @@ END
 # --- the parts ---------------------------------------------------------------------------------------------------------
 
 part_live() {
-  local code copy first other photos said secret took
+  local answer code copy first other photos said secret took turn=11111111-1111-4111-8111-111111111111
   live_world
   server 9
+  on mount -o remount,hidepid=2 /proc
+  check 'programs do not see those of other users here, as under cPanel' is "$(on runuser -u nobody -- sh -c 'ls -d /proc/1 2> /dev/null' || true)" ''
   docker cp -q "$HERE/window.py" "$SERVER:/root/window.py"
   bring_source /root/bedo-live
 
@@ -161,6 +165,15 @@ part_live() {
   check 'a complete copy, with the photos and files that the real site gives' says COMPLETE on bedo-copy now
   check 'without the functions in the old database: says which file they are in' says 'site-move-functions.sql has to be run there first' install_live
   old < "$ROOT/docs/owner-sql/site-move-functions.sql" > /dev/null
+  check 'with them in the old database, copies go on as before' says 'value for value' on bedo-copy now
+  old -c "select bedo_move.close(600, '$turn')" > /dev/null
+  check 'when the site is on its way to another server: says so' says 'the site works on another server, or is on its way there' install_live
+  old -c 'begin' -c 'select bedo_move.stay_closed()' -c "select bedo_move.equal_as_of(now() - interval '14 minutes', '$turn')" -c 'commit' > /dev/null
+  check 'when it works on another server: says so' says 'the site works on another server, or is on its way there' install_live
+  old -c "select bedo_move.equal_as_of(now() - interval '16 minutes', '$turn')" > /dev/null
+  check 'when no server has it any more, and the old database is closed: says how to open it' says 'select bedo_move.open();' install_live
+  old -c 'select bedo_move.open();' > /dev/null
+  check 'then the site works again' until_true 100 says '"status":"ok"' the_site /api/health/ready
   echo 60 > "$SITE/other-time"
   check 'with a wrong clock: says so' says 'seconds off. To put it right: timedatectl set-ntp true' install_live
   rm "$SITE/other-time"
@@ -298,6 +311,45 @@ part_live() {
   check "every message is here once (it was away for $(of reboot longestPauseSeconds) seconds)" same_messages reboot own
   check 'everything runs again' is "$(on systemctl is-active bedo-live-db bedo-live.socket bedo-live@1 bedo-live@2 bedo-live-link@1 bedo-live-link@2 bedo-live-keep.timer bedo-live-update.timer | sort | uniq -c | tr -s ' ')" ' 8 active'
 
+  # The installer again, now that the site works here, while people write: what is there stays.
+  begin_writing again
+  nap 4
+  said=$(install_live 2>&1 || true)
+  check 'the installer can run again, also now' says 'The site works here, and everything is up to date.' echo "$said"
+  check 'its database goes on meanwhile' is "$(grep -c 'has to start again' <<< "$said")" 0
+  end_writing again
+  check "nobody noticed: $(of again taken) messages, and nobody waited or was refused" is "$(of again waits) $(of again others)" '0 '
+  # A setting that the database takes only when it starts.
+  on sed -i 's/^max_connections = 100$/max_connections = 101/' /root/bedo-live/deploy/server/live/postgresql.conf
+  for answer in no yes; do
+    open_installer "setting_$answer"
+    until_true 3000 says 'The site stands still for a few seconds then.' shown "setting_$answer" || bad "it asks before the site stands still ($answer)"
+    types "setting_$answer" "$answer\n"
+    check "its database has to start again for something new: it asks, and the answer is $answer" ended "setting_$answer" 0
+    check 'and that is what happens' is "$(own -c 'show max_connections')" "$([ "$answer" = yes ] && echo 101 || echo 100)"
+  done
+  own -c "insert into app_meta.schema_migrations (version, name, checksum) values ('20990101000000', 'later', 'x')"
+  check 'a line that is older than what works here: says so, and changes nothing' says 'this source is older than what works here: it does not know the update 20990101000000 of the database.' install_live
+  own -c "delete from app_meta.schema_migrations where version = '20990101000000'"
+  check 'after a no it asked again the next time' says 'Left for the next time that this installer runs.' shown setting_no
+
+  # The site is down here: nothing runs, and a part of its program is empty.
+  begin_writing repaired
+  nap 4
+  script << 'END'
+systemctl stop bedo-live-keep.timer bedo-live-update.timer bedo-live-link@1 bedo-live-link@2
+systemctl stop bedo-live@1 bedo-live@2 bedo-live-db
+truncate -s 0 /opt/bedo-live/current/dist/server/main.js
+END
+  check 'the site is down' is "$(the_site /api/health/ready -o /dev/null -w '%{http_code}')" 503
+  check 'the status shows the line that puts it right' says 'curl -fsSL https://github.example.test/owner/project/tar.gz/main | tar xz -C /root/bedo-live --strip-components=1 && bash /root/bedo-live/deploy/server/live/install.sh' on bedo-live status
+  said=$(install_live 2>&1 || true)
+  check 'the installer goes on all the same' says 'does not answer at this moment. That can come from this server, so everything here is put right now.' echo "$said"
+  check 'and puts everything right' says 'The site works here, and everything is up to date.' echo "$said"
+  nap 4
+  end_writing repaired
+  check "every message is here once (it was away for $(of repaired longestPauseSeconds) seconds)" same_messages repaired own
+
   # One of the site's keys gets another value, while people write.
   begin_writing newkey
   other='another-secret-of-the-same-kind-0123456789'
@@ -331,18 +383,25 @@ part_live() {
   check 'every message is there once' same_messages back old
   check 'also those that were written on the server' same_messages reboot old
 
-  # Taking it away.
+  # Taking it away. Once somebody had opened the old database by hand, and what was only here is in a file.
+  on touch /var/lib/bedo-live/kept/diverged
+  check 'it is not taken away while something may be only here' says "something may be only in this server's database" on bedo-live remove
+  on rm -f /run/bedo-live-keeper/report.json # as after a restart: the next look brings this one up to date at once
+  on systemctl start bedo-live-keep.service
+  check 'the next look writes it into a file' is "$(on ls /var/lib/bedo-live/kept | sed -E 's/[0-9]+-[0-9]+/time/')" kept-time.dump
   first=$(copies)
   ask_and_answer remove yes bedo-live remove
   check 'it can be taken away now' ended remove 0
   check 'nothing of it is left' is "$(live_left)" ''
+  check 'only that file, beside the copies' is "$(on sh -c 'cd /var/lib/bedo-db/kept && stat -c "%U %a" . && ls | sed -E "s/[0-9]+-[0-9]+/time/"' | tr '\n' ' ')" 'bedo-db 700 kept-time.dump '
+  check 'and it says so' says 'What was only on this server when the site went on with the old database is kept in /var/lib/bedo-db/kept.' shown remove
   check 'the site goes on' says '"status":"ok"' the_site /api/health/ready
   check 'the copies are as they were' is "$(copies)" "$first"
   check 'and go on, of the old database again' says 'COMPLETE: the new copy is the same as the old database, value for value.' on bedo-copy now
 }
 
 part_live_updates() {
-  local before
+  local before programs
   ready_server 9
   # What systemd starts has no proxy of its own; the real server needs none.
   on sh -c 'mkdir -p /etc/systemd/system/bedo-live-update.service.d; printf "[Service]\nEnvironment=\"https_proxy=%s\" no_proxy=.example.test\n" "$1" > /etc/systemd/system/bedo-live-update.service.d/proxy.conf; systemctl daemon-reload' sh "${BEDO_TEST_PROXY:-}"
@@ -380,14 +439,34 @@ part_live_updates() {
   check 'one whose update of the database does not work is left out' until_true 6000 failed_version 5
   check 'the status says why' says 'but it does not work here: an update of the database does not work: error: syntax error at or near' on bedo-live status
   check 'and nothing of that update is there' is "$(own -c "select to_regclass('app.half') is null, count(*) from app_meta.schema_migrations where version = '20990102000000'")" 't|0'
-  end_writing broken
-  check "the one before them goes on: $(of broken taken) messages, and nobody waited or was refused" is "$(of broken waits) $(of broken others)" '0 '
   before=$(tries)
   nap 65
   check 'and is not tried again and again' is "$(tries)" "$before"
-  publish 6 'sed -i "s/says the new version\./and all is well./" apps/api/src/server/status.ts' stays
+  on touch -d '61 minutes ago' /opt/bedo-live/left-out
+  check 'but once an hour' until_true 1500 tried_since "$before"
+  check 'and is left out again' until_true 3000 failed_version 5
+  before=$(on readlink /opt/bedo-live/current)
+  publish 6 'sed -i "s/^async function main(): Promise<void> {\$/&\n  if (process.uptime() > 0) throw new Error(\"nothing is kept equal\");/" apps/api/src/server/keeper-main.ts && grep -q "nothing is kept equal" apps/api/src/server/keeper-main.ts'
+  check 'one that does not keep the two databases equal is left out' until_true 6000 failed_version 6
+  check 'the status says why' says 'but it does not work here: the program that keeps the two databases equal does not run' on bedo-live status
+  check 'and the one before it is in its place again' is "$(on readlink /opt/bedo-live/current)" "$before"
+  end_writing broken
+  check "the one before them goes on: $(of broken taken) messages, and nobody waited or was refused" is "$(of broken waits) $(of broken others)" '0 '
+  check 'the two databases are equal' equal
+
+  begin_writing cut
+  programs=$(on systemctl show -p MainPID --value bedo-live@1 bedo-live@2)
+  publish 7 'sed -i "s/says the new version\./and all is well./" apps/api/src/server/status.ts' stays
+  on timeout 600 sh -c 'until [ -e /opt/bedo-live/changing ]; do sleep 0.02; done; systemctl kill -s KILL bedo-live-update.service'
+  check 'a good one is cut off while it takes over' is "$(on sh -c 'ls /opt/bedo-live/changing') $(on grep -o '"running":"[0-9]*"' /opt/bedo-live/updates.json)" "/opt/bedo-live/changing \"running\":\"$(commit 2)\""
+  check 'a minute later it is gone on with' until_true 3000 runs_version 7
+  check 'both programs have started again with it' is "$(comm -12 <(sort <<< "$programs") <(on systemctl show -p MainPID --value bedo-live@1 bedo-live@2 | sort) | grep -c '[0-9]')" 0
+  end_writing cut
+  check "nobody noticed: $(of cut taken) messages, and nobody waited or was refused" is "$(of cut waits) $(of cut others)" '0 '
+  check 'the next good one works' says 'and all is well.' on bedo-live status
+  publish 8 'sed -i "s/and all is well\./and all is very well./" apps/api/src/server/status.ts' stays
   check 'by hand, at once' says 'works here now.' on env "https_proxy=${BEDO_TEST_PROXY:-}" no_proxy=.example.test bedo-live update
-  check 'the next good one works again' says 'and all is well.' on bedo-live status
+  check 'and it runs' says 'and all is very well.' on bedo-live status
   check 'nothing is wrong any more' is "$(on bedo-live status | grep -c 'NOT WELL')" 0
   check 'only two versions of the program stay' is "$(on sh -c 'ls /opt/bedo-live/releases | wc -l')" 2
   check 'by hand, when there is nothing new' says 'works here already.' on bedo-live update
@@ -489,6 +568,7 @@ sign_in() { # sign_in <phone>: with a code by WhatsApp; the answer's number
 }
 commit() { printf '%07d%033d' 0 "$1"; } # commit <number>
 tries() { on journalctl -u bedo-live-update --no-pager -o cat | grep -c '^Trying it, beside' || true; }
+tried_since() { [ "$(tries)" -gt "$1" ]; } # tried_since <how often it was before>
 publish() { # publish <number> <commands> [stays]: a new version on the branch main. The commands change the source; the later ones have it only when it stays
   local folder=$WORK/$PART.source
   if [ ! -d "$folder/main" ]; then

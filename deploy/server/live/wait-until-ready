@@ -2,7 +2,6 @@
 # wait-until-ready <file>: waits until the program $MAINPID takes requests (systemd: bedo-live@.service). It writes its
 # number into the file then. When it ends before that, this fails.
 until [ "$(cat "$1" 2> /dev/null)" = "$MAINPID" ]; do
-  # Not kill -0: in its first moment the program still belongs to root, and to this user it would look gone.
   [ -d "/proc/$MAINPID" ] || exit 1
   sleep 0.1
 done

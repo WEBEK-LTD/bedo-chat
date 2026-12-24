@@ -8,7 +8,7 @@ export interface UpdatesReport {
   /** The newest one, and when GitHub was asked for it. */
   main: string | null;
   looked: string | null;
-  /** One that could not be made or did not start here, and why. It is not tried again by itself. */
+  /** One that could not be made or did not start here, and why. It is tried again every hour. */
   failed: string | null;
   why: string | null;
 }
@@ -65,7 +65,7 @@ export function statusLines({ report, state, updates, now }: { report: KeeperRep
     lines.push(`${late ? 'NOT WELL: GitHub does not answer. ' : ''}Its program is the newest one (${updates.running.slice(0, 7)}${updates.looked ? `, looked ${ago(updates.looked)}` : ''}).`);
   } else if (updates?.main) {
     const failed = updates.failed === updates.main;
-    lines.push(`${failed ? 'NOT WELL: ' : ''}There is a newer program (${updates.main.slice(0, 7)})${failed ? `, but it does not work here: ${updates.why ?? 'no reason is known'}. All that it said: journalctl -u bedo-live-update` : ', and it is on its way.'}`);
+    lines.push(`${failed ? 'NOT WELL: ' : ''}There is a newer program (${updates.main.slice(0, 7)})${failed ? `, but it does not work here: ${updates.why ?? 'no reason is known'}. It is tried again every hour. All that it said: journalctl -u bedo-live-update` : ', and it is on its way.'}`);
   }
   return lines;
 }

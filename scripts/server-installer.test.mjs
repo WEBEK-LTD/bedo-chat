@@ -1,12 +1,14 @@
 // D-71: the installer of the new server and its copies (deploy/server). These checks need no server; the ones that do
 // are in deploy/server/test/run.sh.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { connectLine } from '../apps/admin/app/_lib/connect-line.ts';
 import { COPY_SERVER_HEADER, copyServerReportBodySchema, SERVER_COPY_RULES, SERVER_COPY_STEPS } from '../packages/contracts/src/server-copies.ts';
@@ -222,11 +224,223 @@ test('the live site on the server: what has a network can open neither the datab
   assert.match(read('live/postgresql.conf'), /^listen_addresses = ''$/m);
   // Nobody gets in without being the system user that belongs to the database's user.
   for (const line of read('live/pg_hba.conf').split('\n').filter((text) => text && !text.startsWith('#'))) assert.match(line, /^local \w+ \w+ peer map=bedo$/);
+  // The line that puts everything right is the one of the README, for the newest version. The owner runs it, by hand.
+  const line = /^rm -rf \/root\/bedo-live && .*COMMIT.*$/m.exec(read('README.md'))?.[0];
+  const shown = /^rm -rf \/root\/bedo-live && .*$/m.exec(read('live/bedo-live'))?.[0];
+  assert.ok(line && shown);
+  assert.match(read('live/common.sh'), /SOURCE_AT=https:\/\/github\.com\/WEBEK-LTD\/bedo-chat$/m);
+  assert.equal(shown.replace('${SOURCE_AT/github.com/codeload.github.com}', 'https://codeload.github.com/WEBEK-LTD/bedo-chat'), line.replace('COMMIT', 'main'));
   // Certificates are always checked, and nothing but https is spoken.
   for (const name of ['common.sh', 'bedo-live', 'update.sh']) {
-    const text = read(`live/${name}`);
+    const text = read(`live/${name}`).replace(shown, '');
     assert.doesNotMatch(text, /--insecure|curl[^\n]* -k\b|http:\/\//, name);
     for (const call of text.match(/\bcurl -[^\n]*/g) ?? []) assert.match(call, /^curl -q -sS .*--proto '=https' --tlsv1\.2 /, name);
+  }
+});
+
+test('the live site on the server: root runs nothing that was made from packages (D-76)', () => {
+  const scripts = ['install.sh', 'common.sh', 'bedo-live', 'update.sh'].flatMap((name) => read(`live/${name}`).replaceAll('\\\n', ' ').split('\n'));
+  const started = scripts.filter((line) => /(?<!-e )"\$\w+\/node"/.test(line));
+  assert.equal(started.length, 2);
+  for (const line of started) assert.match(line, /runuser -u bedo-db -- .*\/node"|systemd-run .* -p User=bedo-live .*\/node"/);
+  for (const name of readdirSync(server('live')).filter((file) => file.endsWith('.service'))) {
+    if (read(`live/${name}`).includes('/current/node')) assert.match(read(`live/${name}`), /^User=bedo-(?:live|db)$/m, name);
+  }
+});
+
+test('a program on the server is complete only with every file as it was made (D-73, D-76)', () => {
+  const functions = ['is_complete', 'say_complete'].map((name) => new RegExp(`^${name}\\(\\) \\{(?:.*\\}.*$|[\\s\\S]*?^\\})`, 'm').exec(read('api/program.sh'))?.[0]);
+  assert.ok(functions.every(Boolean));
+  const folder = mkdtempSync(path.join(tmpdir(), 'bedo-complete-'));
+  const made = path.join(folder, 'made');
+  const run = (command) => execFileSync('bash', ['-euo', 'pipefail', '-c', `${functions.join('\n')}\n${command}`, 'run', made], { encoding: 'utf8' }).trim();
+  const complete = () => run('if is_complete "$1"; then echo yes; else echo no; fi');
+  try {
+    mkdirSync(path.join(made, 'a folder'), { recursive: true });
+    const files = ['main.js', 'a folder/x y.js', 'a folder/نص.js'].map((name) => path.join(made, name));
+    for (const file of files) writeFileSync(file, `// ${file}`);
+    symlinkSync('main.js', path.join(made, 'link.js'));
+    assert.equal(complete(), 'no');
+    run('say_complete "$1"');
+    assert.equal(complete(), 'yes');
+    assert.deepEqual(readdirSync(folder), ['made']);
+    const text = readFileSync(files[1]);
+    writeFileSync(files[1], ''); // what a loss of power can leave behind
+    assert.equal(complete(), 'no');
+    writeFileSync(files[1], text);
+    assert.equal(complete(), 'yes');
+    rmSync(files[2]);
+    assert.equal(complete(), 'no');
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+/**
+ * What the installer, the command and the updates of the live site have in common, in a folder of its own and without a
+ * server: systemctl only writes down what it was asked (calls), and the program that keeps the databases equal writes its
+ * report. BROKEN is a version whose programs do not start, SILENT one that keeps nothing equal, CUT a unit at which the
+ * whole script is killed.
+ */
+function liveScripts() {
+  const folder = mkdtempSync(path.join(tmpdir(), 'bedo-live-'));
+  const [program, keeper] = [path.join(folder, 'program'), path.join(folder, 'keeper')];
+  for (const made of [keeper, ...['a', 'b', 'c'].map((name) => path.join(program, 'releases', name))]) mkdirSync(made, { recursive: true });
+  for (const name of ['a', 'b', 'c']) writeFileSync(path.join(program, 'releases', name, 'complete'), 'yes');
+  const release = (name) => path.join(program, 'releases', name);
+  symlinkSync(release('a'), path.join(program, 'current'));
+  writeFileSync(path.join(keeper, 'report.json'), 'the first');
+  const script = `set -Eeuo pipefail
+    trap 'echo "STOPPED in line $LINENO: $BASH_COMMAND" >&2' ERR
+    ${read('live/common.sh').replaceAll('/opt/bedo-live', program).replaceAll('/run/bedo-live-keeper', keeper)}
+    SHARE=${server('api')}
+    stand_here() { echo closed; }
+    own() { :; }
+    journalctl() { echo "what $2 said"; }
+    sleep() { :; }
+    systemctl() {
+      local now=$(readlink "$CURRENT")
+      echo "\${now##*/}: $*" >> '${folder}/calls'
+      [ "$2" != "\${CUT:-}" ] || kill -KILL "$$" "$BASHPID"
+      case $* in
+        restart*) [ "\${now##*/}" != "\${BROKEN:-}" ] ;;
+        'start bedo-live-keep.service') [ "\${now##*/}" = "\${SILENT:-}" ] || { echo "$RANDOM" > "$KEEPER/new" && mv "$KEEPER/new" "$KEEPER/report.json"; } ;;
+      esac
+    }
+  `;
+  return {
+    folder,
+    program,
+    release,
+    run(command, env = {}) {
+      rmSync(path.join(folder, 'calls'), { force: true });
+      const { status, stdout, stderr } = spawnSync('bash', ['-c', `${script}\n${command}`], { encoding: 'utf8', env: { ...process.env, ...env } });
+      const calls = existsSync(path.join(folder, 'calls')) ? readFileSync(path.join(folder, 'calls'), 'utf8').trim().split('\n') : [];
+      return { status, said: `${stdout}${stderr}`, calls, runs: path.basename(readlinkSync(path.join(program, 'current'))) };
+    },
+  };
+}
+
+test('the live site on the server: a new version takes over completely, or the one before it goes on (D-76)', () => {
+  const { folder, program, release, run } = liveScripts();
+  const take = (name, env) => run(`RELEASE='${release(name)}'; put_in_place`, env);
+  const both = (name) => [1, 2].map((number) => `${name}: restart bedo-live@${number}.service`);
+  const keep = (name) => `${name}: start bedo-live-keep.service`;
+  const changing = path.join(program, 'changing');
+  try {
+    const good = take('b');
+    assert.deepEqual([good.status, good.runs, good.calls], [0, 'b', [...both('b'), keep('b')]]);
+    assert.ok(!existsSync(changing));
+
+    const broken = take('c', { BROKEN: 'c' });
+    assert.deepEqual([broken.status, broken.runs, broken.calls], [1, 'b', [both('c')[0], ...both('b')]]);
+    assert.match(broken.said, /what bedo-live@1\.service said[\s\S]*STOPPED: the program does not start; the lines above say why\. The one before it goes on\.$/m);
+    const silent = take('c', { SILENT: 'c' });
+    assert.deepEqual([silent.status, silent.runs, silent.calls.slice(-2)], [1, 'b', both('b')]);
+    assert.match(silent.said, /what bedo-live-keep\.service said[\s\S]*STOPPED: the program that keeps the two databases equal does not run;/);
+    assert.ok(!existsSync(changing));
+
+    // Killed between the two programs: the first one is new then, and the second one is not.
+    const cut = take('c', { CUT: 'bedo-live@2.service' });
+    assert.deepEqual([cut.runs, cut.calls], ['c', both('c')]);
+    assert.equal(readFileSync(changing, 'utf8'), `${release('b')}\n`);
+    // The same version once more, and it turns out that it does not work: the one that worked before the cut comes back.
+    const worse = take('c', { BROKEN: 'c' });
+    assert.deepEqual([worse.status, worse.runs, worse.calls], [1, 'b', [both('c')[0], ...both('b')]]);
+    take('c', { CUT: 'bedo-live@2.service' });
+    const whole = take('c');
+    assert.deepEqual([whole.status, whole.runs, whole.calls], [0, 'c', [...both('c'), keep('c')]]);
+    assert.ok(!existsSync(changing));
+    // The first one of all has none before it.
+    const only = take('c', { BROKEN: 'c' });
+    assert.match(only.said, /STOPPED: the program does not start; the lines above say why\.\n$/);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('the live site on the server: a version that was left out is tried again, and one that was cut off too (D-76)', () => {
+  const { folder, program, release, run } = liveScripts();
+  const [one, two] = ['1', '2'].map((digit) => digit.repeat(40));
+  const updates = () => JSON.parse(readFileSync(path.join(program, 'updates.json'), 'utf8'));
+  const leftOut = path.join(program, 'left-out');
+  const look = (main, { how = 'by-itself', name = 'b', ...env } = {}) => {
+    rmSync(path.join(folder, 'made'), { force: true });
+    const result = run(`${read('live/update.sh')}
+      newest_version() { echo ${main}; }
+      fetch_source() { mkdir "$WORKSHOP/source"; }
+      source_is_here() { :; }
+      bring_node() { [ -z "\${ODD:-}" ] || false; }
+      bring_program() {
+        echo made >> '${folder}/made'
+        [ -z "\${AWAY:-}" ] || stop 'the program could not be made; the lines above say why.'
+        RELEASE='${release(name)}'
+      }
+      as_program() { :; }
+      keep_two_releases() { :; }
+      update ${how}`, env);
+    return { ...result, made: existsSync(path.join(folder, 'made')) ? readFileSync(path.join(folder, 'made'), 'utf8').trim().split('\n').length : 0 };
+  };
+  try {
+    const away = look(one, { AWAY: 'yes' });
+    assert.deepEqual([away.status, away.made, away.runs], [1, 2, 'a']);
+    assert.deepEqual({ ...updates(), looked: null }, { running: null, main: one, looked: null, failed: one, why: 'the program could not be made' });
+    // Only what stopped it is said, and not where the script was.
+    assert.doesNotMatch(away.said, /STOPPED in line/);
+    assert.deepEqual([look(one).made, look(one).status], [0, 0]);
+    assert.equal(updates().failed, one);
+    const before = new Date(Date.now() - 61 * 60_000);
+    utimesSync(leftOut, before, before);
+    const back = look(one);
+    assert.deepEqual([back.status, back.made, back.runs], [0, 1, 'b']);
+    assert.deepEqual({ ...updates(), looked: null }, { running: one, main: one, looked: null, failed: null, why: null });
+    assert.deepEqual([look(one).made, look(one, { how: '' }).made], [0, 0]);
+
+    // Killed while it takes over: the next look goes on with it, although this version is the current one already.
+    const cut = look(two, { name: 'c', CUT: 'bedo-live@2.service' });
+    assert.deepEqual([cut.runs, updates().running, updates().failed], ['c', one, null]);
+    const again = look(two, { name: 'c' });
+    assert.deepEqual([again.status, again.calls.slice(0, 2)], [0, ['c: restart bedo-live@1.service', 'c: restart bedo-live@2.service']]);
+    assert.equal(updates().running, two);
+    // A newer commit in which nothing is new for this server: nobody starts again.
+    assert.deepEqual([look(one, { name: 'c' }).calls, updates().running], [[], one]);
+    // Something that nobody has thought of says where it stopped.
+    const odd = look(two, { ODD: 'yes' });
+    assert.deepEqual([odd.status, odd.runs, updates().why], [1, 'c', 'false']);
+    assert.equal(odd.said.match(/STOPPED in line \d+: false/g)?.length, 2);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('the live site on the server: Ctrl-C in a check leaves nothing behind that holds the lock of the installer (D-76)', async () => {
+  const run = /^run_keeper\(\) \{[\s\S]*?^\}/m.exec(read('live/bedo-live'))?.[0];
+  assert.ok(run);
+  const folder = mkdtempSync(path.join(tmpdir(), 'bedo-window-'));
+  const lock = path.join(folder, 'lock');
+  const program = (name, text) => writeFileSync(path.join(folder, name), `#!/bin/bash\n${text}\n`, { mode: 0o755 });
+  try {
+    program('systemctl', '[ "$1" != start ] || { echo began; exec sleep 30; }');
+    program('journalctl', '[[ $* != *-f* ]] || exec sleep 30');
+    for (const [what, wanted] of [['check', /This was only a look, and nothing was changed\./], ['move', /It goes on without this window\. To see how it ended: bedo-live status/]]) {
+      const child = spawn('bash', ['-c', `set -Eeuo pipefail
+        exec 9> '${lock}'
+        flock -n 9
+        ${run}
+        run_keeper ${what}`], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH: `${folder}:${process.env.PATH}` } });
+      let said = '';
+      const began = new Promise((resolve) => child.stdout.on('data', (data) => { said += data; if (said.includes('began')) resolve(); }));
+      const ended = new Promise((resolve) => child.on('close', resolve));
+      await began;
+      process.kill(-child.pid, 'SIGINT'); // the terminal sends it to all of them
+      const code = await Promise.race([ended, sleep(10_000)]);
+      if (code === undefined) process.kill(-child.pid, 'SIGKILL'); // whatever is left
+      assert.equal(code, 130, what);
+      assert.match(said, wanted);
+      execFileSync('flock', ['-n', lock, 'true']);
+    }
+  } finally {
+    rmSync(folder, { recursive: true });
   }
 });
 

@@ -5,7 +5,7 @@
 #
 #   bash install.sh     as root (WHM -> Terminal), on a server that has the copies already (../install.sh) and is connected
 #                       with the Admin Dashboard. It can run again at any time: what is there stays, and the site goes on
-#                       meanwhile, also when it works on this server.
+#                       meanwhile, also when it works on this server. When it is down here, this puts right what is broken.
 #
 # On the way it asks for two things, once: a Super Admin's yes in the dashboard, with which the site's keys come here, and
 # the owner's yes at Cloudflare, through which the website reaches this server. No port is opened.
@@ -39,13 +39,20 @@ source_is_here
 [ -x "$COPIES/bin/bedo-copy" ] && [ -r /etc/bedo-db/copy.conf ] || stop 'the copies of the database have to be on this server first (Admin Dashboard -> Server copies -> Connect a server).'
 settings
 LINK_HOST=${BEDO_LINK_HOST:-${LINK_HOST:-api.$SITE_HOST}}
-SOURCE_AT=${BEDO_SOURCE_AT:-${SOURCE_AT:-https://github.com/WEBEK-LTD/bedo-chat}}
+SOURCE_AT=${BEDO_SOURCE_AT:-$SOURCE_AT}
 [ -s /etc/bedo-db/site.token ] || stop 'this server has to be connected with the Admin Dashboard first (Server copies -> Connect a server).'
 COPY=$(awk -F '\t' '$2 == "complete" { name = $3 } END { print name }' "$FILES/history.tsv" 2> /dev/null || true)
 [[ $COPY =~ ^bedo_[0-9]{8}_[0-9]{6}$ ]] || stop 'there is no complete copy here yet. Take one first: bedo-copy now'
 
+# How this server's database stands (common.sh), if there is one: "open" when the site works with it.
 STAND=none
-! systemctl is-active --quiet bedo-live-db.service || STAND=$(stand_here)
+[ -z "$DATA" ] || [ ! -s "$DATA/data/PG_VERSION" ] || STAND=$(stand_here 2> /dev/null) || STAND=unknown
+if [ "$STAND" != none ] && [ "$STAND" != unknown ]; then
+  for version in $(own bedo -c 'select version from app_meta.schema_migrations order by 1 desc'); do
+    compgen -G "$SOURCE/supabase/migrations/${version}_*.sql" > /dev/null ||
+      stop "this source is older than what works here: it does not know the update $version of the database. Put the word main in the place of the commit in the line, and run it again."
+  done
+fi
 WANTED_MB=${BEDO_WANTED_MB:-5000}
 if [ -z "$DATA" ]; then
   for place in /var/lib /home; do # never /opt: bedo-db owns this folder, and root runs the programs in /opt/bedo-live
@@ -57,16 +64,28 @@ for place in /opt /var; do [ "$(free_mb "$place")" -ge 1500 ] || stop "less than
 echo "  $(nproc) cores, $(awk '/^MemTotal/ { printf "%.0f", $2 / 1048576 }' /proc/meminfo) GB of memory. The database goes to $DATA."
 
 right_time || stop 'the clock has to be right first.'
-[[ $(ask_site /api/health/ready || true) == *'"status":"ok"'* ]] || stop "https://$SITE_HOST does not answer this server."
-if [ "$STAND" != open ]; then # the site works with the old database
+ANSWERS=''
+[[ $(ask_site /api/health/ready || true) != *'"status":"ok"'* ]] || ANSWERS=yes
+if [ "$STAND" = none ] || [ "$STAND" = closed ]; then
   [ -z "$(find "$FILES/refused" -mmin -10 2> /dev/null)" ] || stop 'the old database refused this server a moment ago. Try again in ten minutes.'
-  if ! said=$(old_database "select to_regprocedure('bedo_move.state()') is not null" 2>&1); then
+  if ! said=$(old_database "select state, coalesce(as_of > now() - interval '15 minutes', false) from bedo_move.state()" 2>&1); then
     [[ $said != *FATAL* ]] || runuser -u bedo-db -- touch "$FILES/refused"
+    [[ $said != *bedo_move*'does not exist'* ]] || stop 'the old database is not prepared for the move yet: docs/owner-sql/site-move-functions.sql has to be run there first.'
     stop "the old database could not be asked: ${said##*$'\n'}"
   fi
-  [ "$said" = t ] || stop 'the old database is not prepared for the move yet: docs/owner-sql/site-move-functions.sql has to be run there first.'
+  if [[ $said == 'open|'* ]]; then # the site works with it, and nothing on this server can be the reason when it is down
+    [ -n "$ANSWERS" ] || stop "https://$SITE_HOST does not answer this server."
+    echo '  The old database is ready for the move'
+  elif [ "$STAND" = none ]; then # and this server has never had the site
+    [ "$said" != 'closed|f' ] || stop 'the old database is closed, and no server brings it up to date. To open it for the site, run this in the SQL Editor of Supabase: select bedo_move.open();'
+    stop 'the site works on another server, or is on its way there. Nothing was changed here.'
+  fi
 fi
-echo "  $SITE_HOST answers, and the old database is ready for the move"
+if [ -n "$ANSWERS" ]; then
+  echo "  $SITE_HOST answers"
+else
+  echo "  $SITE_HOST does not answer at this moment. That can come from this server, so everything here is put right now."
+fi
 way=$(milliseconds_to region1.v2.argotunnel.com 7844) || stop 'Cloudflare cannot be reached from this server. A firewall has to let it out on port 7844 (nothing is opened for the outside).'
 echo "  Cloudflare is $way ms away"
 
@@ -104,8 +123,6 @@ install -m 0644 "$HERE"/../{compare,counters,read-site,list-files}.sql "$COPIES/
 rm -f "$COPIES/share/read-old.sql" # of an earlier version
 exec 8<&-
 fill() { sed -e "s|@DATA@|$DATA|g" -e "s|@COPIES@|$FILES|g" "$1"; }
-RESTART='' # whether the database has to start again for what is new
-[ "$(fill "$HERE/postgresql.conf")" = "$(cat "$CONFIG/postgresql.conf" 2> /dev/null)" ] || RESTART=yes
 fill "$HERE/postgresql.conf" | install -m 0644 /dev/stdin "$CONFIG/postgresql.conf"
 install -m 0644 "$HERE/pg_hba.conf" "$HERE/pg_ident.conf" "$CONFIG/"
 printf '%s\n' '# Written by install.sh.' "DATA=$DATA" "LINK_HOST=$LINK_HOST" "SOURCE_AT=$SOURCE_AT" | install -m 0644 /dev/stdin "$CONFIG/live.conf"
@@ -138,11 +155,23 @@ if [ -s "$CONFIG/link.json" ] && [ -s "$CONFIG/link.yml" ]; then echo '  already
 # --- 8. the database, and everything starts ----------------------------------------------------------------------------
 
 step '8/8 The database, and everything starts'
-BUILD=$(cat "$COPIES/pgsql/build")
-if [ "$(cat "$PROGRAM/pgsql/build" 2> /dev/null)" != "$BUILD" ]; then
+takes_settings() { # the database reads its settings again. Does it have all of them then? Some it takes only when it starts
+  local loaded _
+  loaded=$(own postgres -c 'select pg_conf_load_time()')
+  systemctl reload bedo-live-db.service
+  for _ in $(seq 50); do
+    [ "$(own postgres -c 'select pg_conf_load_time()')" = "$loaded" ] || break
+    sleep 0.1
+  done
+  [ "$(own postgres -c 'select count(*) from pg_settings where pending_restart')" = 0 ]
+}
+RESTART='' # whether it has to start again for what is new
+if ! diff -rq "$COPIES/pgsql" "$PROGRAM/pgsql" > /dev/null 2>&1; then # another PostgreSQL, or something of it is broken
   cp -a "$COPIES/pgsql" "$WORKSHOP/pgsql"
+  sync -f "$WORKSHOP/pgsql"
   RESTART=yes
 fi
+! systemctl is-active --quiet bedo-live-db.service || takes_settings || RESTART=yes
 if [ "$STAND" = open ] && [ -n "$RESTART" ]; then
   echo '  Its database has to start again for what is new. The site stands still for a few seconds then.'
   if ! says_yes 'Do that now?'; then
@@ -166,7 +195,7 @@ if [ ! -s "$DATA/data/PG_VERSION" ]; then
 fi
 [ "$(cat "$DATA/data/PG_VERSION")" = 17 ] || stop "$DATA/data belongs to another version of PostgreSQL."
 systemctl enable --quiet bedo-live-db.service
-if [ -n "$RESTART" ]; then systemctl restart bedo-live-db.service; else systemctl start bedo-live-db.service && systemctl reload bedo-live-db.service; fi ||
+if [ -n "$RESTART" ]; then systemctl restart bedo-live-db.service; else systemctl start bedo-live-db.service; fi ||
   { journalctl -u bedo-live-db.service -n 20 --no-pager >&2; stop 'the database did not start; the lines above say why.'; }
 # The users of the old database, without passwords: only this server's own system users get in (pg_ident.conf). The site's
 # user has none of the site's rights (it is not in bedo_runtime), and so this database is closed until the site moves here.
@@ -203,12 +232,15 @@ go_on
 
 systemctl enable --quiet bedo-live.socket "${PROGRAMS[@]}" "${LINKS[@]}" bedo-live-keep.timer bedo-live-update.timer
 systemctl start bedo-live.socket
+rm -f "$UPDATES" # nobody has said yet which version this one is. The next look for a newer one finds that out
 put_in_place
 keep_two_releases
-echo "  The site's program runs, twice"
-if ! systemctl start bedo-live-keep.service; then
+if systemctl start bedo-live-keep.service; then
+  echo '  The two databases are kept equal from now on'
+else
   journalctl -u bedo-live-keep.service -n 5 --no-pager -o cat >&2
-  stop 'this server could not get what is new from the old database; the lines above say why. Run the installer again later.'
+  works_here || stop 'this server could not get what is new from the old database; the lines above say why. Run the installer again later.'
+  echo '  The old database did not get what is new; the lines above say why. The site works here, and this is tried again every minute.'
 fi
 systemctl start bedo-live-keep.timer bedo-live-update.timer
 one_by_one "${LINKS[@]}" || { journalctl -u "${LINKS[0]}" -n 10 --no-pager -o cat >&2; stop 'Cloudflare was not reached; the lines above say why. Run the installer again later.'; }
@@ -221,7 +253,7 @@ if ! "$PROGRAM/bin/bedo-live" check; then
   printf '\nEverything is in its place, but the check found something that is not right yet. The site goes on as before.\nTo look again: bedo-live check\n'
   exit 1
 fi
-[ "$STAND" != open ] || { printf '\nThe site works here, and everything is up to date.\n'; exit; }
+! works_here || { printf '\nThe site works here, and everything is up to date.\n'; exit; }
 cat << 'END'
 
 READY. The site can move to this server whenever you like. Nothing has moved yet: it goes on as before, and this server's

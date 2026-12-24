@@ -5,12 +5,14 @@
 #
 # A version is made and tried first, beside the one that works. Only then are the updates of the database run (when the
 # site works here), and the two programs start again one after the other. One that cannot be made, or does not start
-# here, is left alone until main has a newer one, and the one that works goes on.
+# here, is left alone, and the one that works goes on. It is tried again every hour, because a full disk or a page that
+# did not arrive is no fault of the version, and at once when main has a newer one.
 #
 # What it knows is in updates.json: people see it with bedo-live status, and the website's build waits for it.
 
 # shellcheck source=deploy/server/api/program.sh
 . "$SHARE/program.sh"
+LEFT_OUT=$PROGRAM/left-out # touched when a version was left out
 RUNNING='' MAIN='' LOOKED='' FAILED='' WHY=''
 
 remembered() {
@@ -54,7 +56,7 @@ take_over() { # makes it, tries it, and puts it in the place of the one that wor
   bring_node
   echo 'The program, made here from its source'
   bring_program
-  if [ "$(readlink "$CURRENT")" = "$RELEASE" ]; then
+  if [ "$(readlink "$CURRENT")" = "$RELEASE" ] && [ ! -e "$CHANGING" ]; then
     echo 'Nothing of it is new for this server'
     return
   fi
@@ -69,7 +71,7 @@ take_over() { # makes it, tries it, and puts it in the place of the one that wor
 }
 
 update() { # update [by-itself]
-  local by_itself=${1:-} try code=1
+  local by_itself=${1:-} try code=1 on_error
   if [ -n "$by_itself" ]; then only_one 0 || return 0; else only_one_or_stop; fi
   remembered
   MAIN=$(newest_version) || MAIN=''
@@ -84,7 +86,7 @@ update() { # update [by-itself]
     [ -n "$by_itself" ] || echo "The newest version (${MAIN:0:7}) works here already."
     return
   fi
-  if [ "$MAIN" = "$FAILED" ] && [ -n "$by_itself" ]; then
+  if [ "$MAIN" = "$FAILED" ] && [ -n "$by_itself" ] && [ -n "$(find "$LEFT_OUT" -mmin -60 2> /dev/null)" ]; then
     write_down
     return
   fi
@@ -97,18 +99,23 @@ update() { # update [by-itself]
   trap 'rm -rf "$PROGRAM/.update"' EXIT
   fetch_source || stop "$SOURCE_AT did not send it. This is tried again by itself."
   SOURCE=$WORKSHOP/source TOOLS=$SHARE
+  on_error=$(trap -p ERR)
   for try in 1 2; do # one page that did not arrive is no reason to leave a version out
     [ "$try" = 1 ] || { echo 'Once more, in a moment'; sleep 20; }
-    # In a shell of its own, which ends when something stops it; and not as a condition, because then it would not end.
+    # In a shell of its own, which ends when something stops it, and says what that was. Not as a condition, because then it
+    # would not end.
     set +e
-    (set -e; take_over) 2>&1 | tee "$WORKSHOP/said"
+    trap - ERR
+    (set -e; eval "$on_error"; take_over) 2>&1 | tee "$WORKSHOP/said"
     code=${PIPESTATUS[0]}
+    eval "$on_error"
     set -e
     [ "$code" != 0 ] || break
   done
   if [ "$code" != 0 ]; then
     FAILED=$MAIN WHY=$(sed -nE 's/^STOPPED[^:]*: //p' "$WORKSHOP/said" | tail -n 1 | sed -E 's/; the lines above say why\..*//; s/\.$//' | cut -c 1-300)
     write_down
+    touch "$LEFT_OUT"
     stop "the newest version (${MAIN:0:7}) does not work here. The one before it goes on."
   fi
   RUNNING=$MAIN

@@ -15,8 +15,9 @@ RuntimeDirectory=bedo-live-%i
 EnvironmentFile=/etc/bedo-live/program.env
 Environment=BEDO_READY_FILE=/run/bedo-live-%i/ready
 ExecStart=/opt/bedo-live/current/node /opt/bedo-live/current/dist/server/main.js
-# Whoever starts one of the two waits here until it takes requests, and only then goes on to the other one.
-ExecStartPost=/opt/bedo-live/share/wait-until-ready /run/bedo-live-%i/ready
+# Whoever starts one of the two waits here until it takes requests, and only then goes on to the other one. As root (+):
+# where servers hide the programs of others in /proc, as cPanel does, this one would look gone in its first moment.
+ExecStartPost=+/opt/bedo-live/share/wait-until-ready /run/bedo-live-%i/ready
 Restart=always
 RestartSec=2
 # Something is wrong in its settings: starting again changes nothing about that.

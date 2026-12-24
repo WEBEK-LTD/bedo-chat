@@ -142,7 +142,7 @@ userdel bedo-trial
 The site moves later, with a command, on a day that you choose.
 
 **Before it:** the site has this version (it has to know of a server); this server has a complete copy and is connected with
-the Admin Dashboard; `docs/owner-sql/site-move-functions.sql` was run once in the old database (it only adds functions and a small table for them).
+the Admin Dashboard; `docs/owner-sql/site-move-functions.sql` was run once in the old database (it only adds functions).
 
 In WHM → Terminal, as root, with the commit that the site has in place of `COMMIT`:
 
@@ -163,7 +163,13 @@ It asks for two things on the way, once:
   Mode** off in its dashboard, under **Security**. That, and "Under Attack", have to stay off for this domain as long as the
   site works here.
 
-It ends with `READY`. If it stops before that, it says why, and the same line goes on from there. Then:
+It ends with `READY`. If it stops before that, it says why, and the same line goes on from there.
+
+The line can run again on any day, also when the site works here: what is whole stays, and what is broken or missing is made
+again. So it is also what to do when the site is down because of this server. Put the word `main` in the place of the commit
+then, which is always the newest version; `bedo-live status` shows this line when something does not run.
+
+The command:
 
 | Command | What it does |
 | --- | --- |
@@ -175,7 +181,7 @@ It ends with `READY`. If it stops before that, it says why, and the same line go
 | `bedo-live keys` | gets the site's keys from the website again, as long as the site does not work here |
 | `bedo-live key NAME` | gives one of the site's keys another value here, for example `bedo-live key FCM_SERVICE_ACCOUNT` (several names when they belong together). It is asked for without being shown, tried like the others, and left out when it does not work |
 | `bedo-live link` | makes the way from the website again |
-| `bedo-live remove` | takes all of this away, as long as the site does not work here |
+| `bedo-live remove` | takes all of this away, as long as the site does not work here. What may be only here goes to the copies (`kept`) |
 
 **What a move is.** This server's database is brought up to date while the site goes on. Then the old one is closed, the
 last seconds are carried over, and both are compared, value for value. Only when they are the same, this one is opened, and
@@ -200,10 +206,10 @@ less than a minute, is lost then, so nothing does this by itself. A new server i
 moves there, it goes on with the old database.
 
 **New versions.** Every minute the server looks at the branch `main`. A new version is made here, tried beside the one that
-works, and takes over without a gap; one that cannot be made or does not start is left out, and `bedo-live status` says why.
-Updates of the database are run with it, and reach the old database too. The website's own build waits for this at its end.
-Only what root runs (`deploy/server`) and the versions of Node.js, pnpm and cloudflared stay as they are until the installer
-runs again: use the line above with the new commit when one of them changed.
+works, and takes over without a gap. One that cannot be made or does not start is left out and tried again every hour;
+`bedo-live status` says why. Updates of the database are run with it, and reach the old database too. The website's own
+build waits for this at its end. Only what root runs (`deploy/server`) and the versions of Node.js, pnpm and cloudflared
+stay as they are until the installer runs again: use the line above with `main` when one of them changed.
 
 | Where | What |
 | --- | --- |
