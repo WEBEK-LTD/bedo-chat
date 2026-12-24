@@ -9,6 +9,9 @@ const config: NextConfig = {
   // Permissions-Policy turning off camera, microphone, screen capture and location) are set for /admin in
   // apps/web/netlify.toml.
   output: 'export',
+  // D-72: the page "Server copies" shows a line that installs the programs for the owner's server. They are of the same
+  // commit as this build (COMMIT_REF, set by Netlify), so the site and the server always understand each other.
+  env: { BEDO_COMMIT: /^[0-9a-f]{40}$/.exec(process.env.COMMIT_REF ?? '')?.[0] ?? '' },
   reactStrictMode: true,
   poweredByHeader: false,
 };

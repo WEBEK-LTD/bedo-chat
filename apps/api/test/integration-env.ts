@@ -202,6 +202,11 @@ export class FakeMediaStorage extends MediaStorage {
     });
   }
 
+  async signedLinks(bucket: string, paths: string[], expiresInSeconds: number): Promise<Array<string | null>> {
+    const links = await this.signedUrls(bucket as MediaBucket, paths, expiresInSeconds);
+    return links.map((link, index) => (this.objects.has(`${bucket}/${paths[index]}`) ? link : null));
+  }
+
   publicUrl(bucket: MediaBucket, path: string): string {
     return `https://storage.bedo.test/public/${bucket}/${path}`;
   }

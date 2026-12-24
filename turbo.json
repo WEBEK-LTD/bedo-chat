@@ -4,7 +4,8 @@
     "tsconfig.base.json"
   ],
   "globalPassThroughEnv": [
-    "NODE_ENV"
+    "NODE_ENV",
+    "COMMIT_REF"
   ],
   "tasks": {
     "build": {

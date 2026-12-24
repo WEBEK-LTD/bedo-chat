@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { connectLine } from '../apps/admin/app/_lib/connect-line.ts';
+import { COPY_SERVER_HEADER, copyServerReportBodySchema, SERVER_COPY_RULES, SERVER_COPY_STEPS } from '../packages/contracts/src/server-copies.ts';
 
 const server = (name) => fileURLToPath(new URL(`../deploy/server/${name}`, import.meta.url));
 const read = (name) => readFileSync(server(name), 'utf8');
@@ -99,6 +101,54 @@ test('a counter of the copy has to stand between the two readings of the old one
   } finally {
     rmSync(folder, { recursive: true });
   }
+});
+
+test('what the server tells the site is what the site understands (D-72)', () => {
+  const program = read('bedo-copy');
+  const functions = ['quoted', 'result'].map((name) => new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm').exec(program)?.[0]);
+  assert.ok(functions.every(Boolean));
+  const told = (...line) => {
+    const sent = JSON.parse(execFileSync('bash', ['-c', `${functions.join('\n')}\nresult "$@"`, 'result', ...line.map(String)], { encoding: 'utf8' }));
+    assert.deepEqual(copyServerReportBodySchema.parse(sent), sent);
+    return sent;
+  };
+  const numbers = { tables: 75, rows: 146705, users: 418, chats: 34, messages: 557 };
+  const complete = ['2026-12-23T17:46:42Z', 'complete', 'bedo_20261223_174508', 75, 146705, 418, 34, 557, 21_800_000, 94];
+  const same = { state: 'complete', attempt: '20261223_174508', finishedAt: '2026-12-23T17:46:42Z', seconds: 94, ...numbers };
+  assert.deepEqual(told(...complete, '-', 816, 68312866, 2), { ...same, files: 816, fileBytes: 68312866, missingFiles: 2 });
+  // Without the photos and files, and as the first version wrote its lines.
+  for (const rest of [['-', '-', '-', '-'], ['-']]) assert.deepEqual(told(...complete, ...rest), { ...same, files: null, fileBytes: null, missingFiles: null });
+  const failed = (name, reason) => told('2026-12-24T00:00:10Z', 'failed', name, 0, 0, 0, 0, 0, 0, 25, reason);
+  assert.deepEqual(failed('bedo_20261223_235945', 'psql: "a\\b" 100% $(id) — قاعدة'), {
+    state: 'failed', attempt: '20261223_235945', finishedAt: '2026-12-24T00:00:10Z', seconds: 25, reason: 'psql: "a\\b" 100% $(id) — قاعدة',
+  });
+  assert.equal(failed('-', 'x').attempt, '20261223_235945');
+
+  assert.ok(program.includes(`printf '${COPY_SERVER_HEADER}: %s\\n'`));
+  assert.ok(program.includes(`split -l ${SERVER_COPY_RULES.filesPerRequest} `));
+  assert.deepEqual([...program.matchAll(/^ +tell (\w+)$/gm)].map(([, step]) => step), [...SERVER_COPY_STEPS]);
+});
+
+test('the server calls the live site, and never gives its token to a command line', () => {
+  const deployment = readFileSync(new URL('../docs/DEPLOYMENT.md', import.meta.url), 'utf8');
+  const [, host, address] = /SITE_HOST:-([\w.]+)\}\}\nSITE_ADDRESS=\$\{BEDO_SITE_ADDRESS:-\$\{SITE_ADDRESS:-([\d.]+)\}\}/.exec(read('install.sh')) ?? [];
+  assert.equal(host, 'bedochat.com');
+  assert.ok(deployment.includes(address), 'the address of the site in docs/DEPLOYMENT.md');
+  const program = read('bedo-copy');
+  assert.match(program, /head=\(-H "@\$TOKEN"\)/);
+  // Certificates are always checked, and nothing but https is spoken.
+  assert.doesNotMatch(program + read('install.sh'), /--insecure|curl[^\n]* -k\b|http:\/\//);
+  assert.equal(program.match(/\bcurl -q /g)?.length, 1);
+});
+
+test('the line that the dashboard shows is the one of the README, with the commit and the code in it', () => {
+  const readme = /```bash\n(mkdir .*)\n```/.exec(read('README.md'))?.[1];
+  assert.ok(readme);
+  assert.equal(connectLine('7K3M-9XQD-VT2P-B6WR', 'COMMIT'), readme.replace('&& bash', '&& BEDO_CODE=7K3M-9XQD-VT2P-B6WR bash'));
+  assert.equal(connectLine('7K3M-9XQD-VT2P-B6WR', ''), 'bedo-copy connect 7K3M-9XQD-VT2P-B6WR');
+  // The build gets the commit from Netlify through turbo, which hides variables that are not listed.
+  assert.ok(JSON.parse(readFileSync(new URL('../turbo.json', import.meta.url), 'utf8')).globalPassThroughEnv.includes('COMMIT_REF'));
+  assert.match(readFileSync(new URL('../apps/admin/next.config.ts', import.meta.url), 'utf8'), /BEDO_COMMIT: .*process\.env\.COMMIT_REF/);
 });
 
 test('the shell scripts can be read by bash', () => {

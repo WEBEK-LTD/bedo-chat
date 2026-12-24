@@ -132,6 +132,8 @@
     "cloud_done",
     "cloud_off",
     "sync_problem",
-    "keyboard_arrow_down"
+    "keyboard_arrow_down",
+    "dns",
+    "progress_activity"
   ]
 }

@@ -14,6 +14,7 @@ import { DeletionRequests } from './deletion-requests';
 import { Monitoring } from './monitoring';
 import { Overview } from './overview';
 import { Reports } from './reports';
+import { ServerCopies } from './server-copies';
 import { Users } from './users';
 import { MediaSettings } from './media-settings';
 import { UserPermissions } from './user-permissions';
@@ -21,11 +22,12 @@ import { OtpSettings } from './otp-settings';
 import { PhoneList } from './phone-list';
 import { TwoStepReset } from './two-step-reset';
 
-type Section = 'overview' | 'monitoring' | 'users' | 'chats' | 'reports' | 'audit' | 'broadcasts' | 'phones' | 'deletions' | 'permissions' | 'two-step' | 'otp' | 'media' | 'account';
+type Section = 'overview' | 'monitoring' | 'copies' | 'users' | 'chats' | 'reports' | 'audit' | 'broadcasts' | 'phones' | 'deletions' | 'permissions' | 'two-step' | 'otp' | 'media' | 'account';
 
 const SECTIONS: Array<{ id: Section; label: string; icon: IconName; superAdminOnly?: boolean }> = [
   { id: 'overview', label: 'Overview', icon: 'dashboard' },
   { id: 'monitoring', label: 'Site monitoring', icon: 'monitor_heart' },
+  { id: 'copies', label: 'Server copies', icon: 'dns', superAdminOnly: true },
   { id: 'users', label: 'Users', icon: 'group' },
   { id: 'chats', label: 'Groups and channels', icon: 'groups' },
   { id: 'reports', label: 'Reports', icon: 'flag' },
@@ -44,8 +46,8 @@ const ROLE_LABELS = { super_admin: 'Super Admin', moderator: 'Moderator' } as co
 
 /**
  * Admin dashboard (spec §22, D-20): statistics, users, groups and channels, reports, the audit history and broadcast
- * notifications (Phase 10, D-44), the Phase 2 areas, the OTP / WhatsApp settings (D-32), stickers and GIFs (Phase 4)
- * and the admin's own password (D-34). Separate from the user app.
+ * notifications (Phase 10, D-44), the Phase 2 areas, the OTP / WhatsApp settings (D-32), stickers and GIFs (Phase 4),
+ * the copies on the owner's server (D-72) and the admin's own password (D-34). Separate from the user app.
  */
 export function Dashboard() {
   const router = useRouter();
@@ -140,6 +142,7 @@ export function Dashboard() {
           <div className="mx-auto max-w-5xl">
           {section === 'overview' && <Overview onSessionError={onSessionError} />}
           {section === 'monitoring' && <Monitoring canChange={canChange} onSessionError={onSessionError} />}
+          {section === 'copies' && canChange && <ServerCopies onSessionError={onSessionError} />}
           {section === 'users' && <Users isSuperAdmin={canChange} onSessionError={onSessionError} />}
           {section === 'chats' && <Chats isSuperAdmin={canChange} onSessionError={onSessionError} />}
           {section === 'reports' && <Reports isSuperAdmin={canChange} onSessionError={onSessionError} />}

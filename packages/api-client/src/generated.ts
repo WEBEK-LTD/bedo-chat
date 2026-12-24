@@ -4285,6 +4285,400 @@ export interface AdminMonitoringSettingsBody {
   whatsappAlerts: boolean;
 }
 
+/**
+ * @nullable
+ */
+export type AdminServerCopiesServer = {
+  name: string;
+  connectedAt: string;
+  /** @nullable */
+  connectedBy: string | null;
+  lastSeenAt: string;
+  answering: boolean;
+} | null;
+
+export type AdminServerCopiesLive = {
+  /** @minimum 0 */
+  users: number;
+  /** @minimum 0 */
+  chats: number;
+  /** @minimum 0 */
+  messages: number;
+  /** @minimum 0 */
+  files: number;
+  /** @minimum 0 */
+  fileBytes: number;
+};
+
+export type AdminServerCopiesCurrentState = typeof AdminServerCopiesCurrentState[keyof typeof AdminServerCopiesCurrentState];
+
+
+export const AdminServerCopiesCurrentState = {
+  waiting: 'waiting',
+  running: 'running',
+  complete: 'complete',
+  failed: 'failed',
+} as const;
+
+/**
+ * @nullable
+ */
+export type AdminServerCopiesCurrentStep = typeof AdminServerCopiesCurrentStep[keyof typeof AdminServerCopiesCurrentStep] | null;
+
+
+export const AdminServerCopiesCurrentStep = {
+  reading: 'reading',
+  writing: 'writing',
+  comparing: 'comparing',
+  files: 'files',
+} as const;
+
+/**
+ * @nullable
+ */
+export type AdminServerCopiesCurrent = {
+  id: string;
+  state: AdminServerCopiesCurrentState;
+  /** @nullable */
+  requestedBy: string | null;
+  requestedAt: string;
+  /** @nullable */
+  startedAt: string | null;
+  /** @nullable */
+  finishedAt: string | null;
+  /** @nullable */
+  step: AdminServerCopiesCurrentStep;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  tables: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  rows: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  users: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  chats: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  messages: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  files: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  fileBytes: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  missingFiles: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  seconds: number | null;
+  /** @nullable */
+  reason: string | null;
+} | null;
+
+export type AdminServerCopiesNewestState = typeof AdminServerCopiesNewestState[keyof typeof AdminServerCopiesNewestState];
+
+
+export const AdminServerCopiesNewestState = {
+  waiting: 'waiting',
+  running: 'running',
+  complete: 'complete',
+  failed: 'failed',
+} as const;
+
+/**
+ * @nullable
+ */
+export type AdminServerCopiesNewestStep = typeof AdminServerCopiesNewestStep[keyof typeof AdminServerCopiesNewestStep] | null;
+
+
+export const AdminServerCopiesNewestStep = {
+  reading: 'reading',
+  writing: 'writing',
+  comparing: 'comparing',
+  files: 'files',
+} as const;
+
+/**
+ * @nullable
+ */
+export type AdminServerCopiesNewest = {
+  id: string;
+  state: AdminServerCopiesNewestState;
+  /** @nullable */
+  requestedBy: string | null;
+  requestedAt: string;
+  /** @nullable */
+  startedAt: string | null;
+  /** @nullable */
+  finishedAt: string | null;
+  /** @nullable */
+  step: AdminServerCopiesNewestStep;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  tables: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  rows: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  users: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  chats: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  messages: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  files: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  fileBytes: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  missingFiles: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  seconds: number | null;
+  /** @nullable */
+  reason: string | null;
+} | null;
+
+export type AdminServerCopiesCopiesItemState = typeof AdminServerCopiesCopiesItemState[keyof typeof AdminServerCopiesCopiesItemState];
+
+
+export const AdminServerCopiesCopiesItemState = {
+  waiting: 'waiting',
+  running: 'running',
+  complete: 'complete',
+  failed: 'failed',
+} as const;
+
+/**
+ * @nullable
+ */
+export type AdminServerCopiesCopiesItemStep = typeof AdminServerCopiesCopiesItemStep[keyof typeof AdminServerCopiesCopiesItemStep] | null;
+
+
+export const AdminServerCopiesCopiesItemStep = {
+  reading: 'reading',
+  writing: 'writing',
+  comparing: 'comparing',
+  files: 'files',
+} as const;
+
+export type AdminServerCopiesCopiesItem = {
+  id: string;
+  state: AdminServerCopiesCopiesItemState;
+  /** @nullable */
+  requestedBy: string | null;
+  requestedAt: string;
+  /** @nullable */
+  startedAt: string | null;
+  /** @nullable */
+  finishedAt: string | null;
+  /** @nullable */
+  step: AdminServerCopiesCopiesItemStep;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  tables: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  rows: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  users: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  chats: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  messages: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  files: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  fileBytes: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  missingFiles: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  seconds: number | null;
+  /** @nullable */
+  reason: string | null;
+  onServer: boolean;
+};
+
+export interface AdminServerCopies {
+  /** @nullable */
+  server: AdminServerCopiesServer;
+  live: AdminServerCopiesLive;
+  /** @nullable */
+  current: AdminServerCopiesCurrent;
+  /** @nullable */
+  newest: AdminServerCopiesNewest;
+  copies: AdminServerCopiesCopiesItem[];
+}
+
+export interface AdminServerCopyCode {
+  code: string;
+  expiresAt: string;
+}
+
+export interface CopyServerConnectBody {
+  /**
+     * @minLength 1
+     * @maxLength 64
+     */
+  code: string;
+  /**
+     * @minLength 1
+     * @maxLength 200
+     */
+  server: string;
+}
+
+export interface CopyServerConnectResponse {
+  token: string;
+}
+
+export interface CopyServerNextResponse {
+  wanted: boolean;
+}
+
+export type CopyServerReportBody = {
+  state: 'running';
+  /** @pattern ^\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])_([01]\d|2[0-3])[0-5]\d[0-5]\d$ */
+  attempt: string;
+  step: 'reading' | 'writing' | 'comparing' | 'files';
+} | {
+  state: 'complete';
+  /** @pattern ^\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])_([01]\d|2[0-3])[0-5]\d[0-5]\d$ */
+  attempt: string;
+  finishedAt: string;
+  /** @minimum 0 */
+  seconds: number;
+  /** @minimum 0 */
+  tables: number;
+  /** @minimum 0 */
+  rows: number;
+  /** @minimum 0 */
+  users: number;
+  /** @minimum 0 */
+  chats: number;
+  /** @minimum 0 */
+  messages: number;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  files: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  fileBytes: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  missingFiles: number | null;
+} | {
+  state: 'failed';
+  /** @pattern ^\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])_([01]\d|2[0-3])[0-5]\d[0-5]\d$ */
+  attempt: string;
+  finishedAt: string;
+  /** @minimum 0 */
+  seconds: number;
+  /**
+     * @minLength 1
+     * @maxLength 500
+     */
+  reason: string;
+};
+
+export type CopyServerFilesBodyFilesItem = {
+  /** @pattern ^[a-z0-9][a-z0-9._-]{0,99}$ */
+  bucket: string;
+  /**
+     * @minLength 1
+     * @maxLength 1024
+     */
+  name: string;
+};
+
+export interface CopyServerFilesBody {
+  /**
+     * @minItems 1
+     * @maxItems 100
+     */
+  files: CopyServerFilesBodyFilesItem[];
+}
+
+export interface CopyServerFilesResponse {
+  links: (string | null)[];
+}
+
 export interface AdminSpeedCheck {
   /** @nullable */
   serverRegion: string | null;
@@ -10540,6 +10934,240 @@ return apiFetch<OkResponse>(getAdminMonitoringSettingsUrl(),
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(adminMonitoringSettingsBody)
+  }
+);}
+
+
+
+export const getAdminServerCopiesUrl = () => {
+
+
+
+
+  return `/v1/admin/server-copies`
+}
+
+/**
+ * @summary Copies on the owner's server: the live numbers, the newest copy and the last ones (D-72, Super Admin)
+ */
+export const adminServerCopies = async ( options?: Parameters<typeof apiFetch>[1]): Promise<AdminServerCopies> => {
+
+  return apiFetch<AdminServerCopies>(getAdminServerCopiesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getAdminRequestServerCopyUrl = () => {
+
+
+
+
+  return `/v1/admin/server-copies`
+}
+
+/**
+ * @summary Ask for a copy now; the one that is waiting or running counts (D-72, Super Admin)
+ */
+export const adminRequestServerCopy = async ( options?: Parameters<typeof apiFetch>[1]): Promise<AdminServerCopies> => {
+
+  return apiFetch<AdminServerCopies>(getAdminRequestServerCopyUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getAdminServerCopyCodeUrl = () => {
+
+
+
+
+  return `/v1/admin/server-copies/connect`
+}
+
+/**
+ * @summary A one-time code for connecting a server (D-72, Super Admin)
+ */
+export const adminServerCopyCode = async ( options?: Parameters<typeof apiFetch>[1]): Promise<AdminServerCopyCode> => {
+
+  return apiFetch<AdminServerCopyCode>(getAdminServerCopyCodeUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getAdminDisconnectCopyServerUrl = () => {
+
+
+
+
+  return `/v1/admin/server-copies/connect`
+}
+
+/**
+ * @summary Disconnect the server; its copies stay on it (D-72, Super Admin)
+ */
+export const adminDisconnectCopyServer = async ( options?: Parameters<typeof apiFetch>[1]): Promise<AdminServerCopies> => {
+
+  return apiFetch<AdminServerCopies>(getAdminDisconnectCopyServerUrl(),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+export const getCopyServerConnectUrl = () => {
+
+
+
+
+  return `/v1/internal/copies/connect`
+}
+
+/**
+ * @summary The owner's server gets its token for a one-time code (D-72)
+ */
+export const copyServerConnect = async (copyServerConnectBody: CopyServerConnectBody, options?: Parameters<typeof apiFetch>[1]): Promise<CopyServerConnectResponse> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<CopyServerConnectResponse>(getCopyServerConnectUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(copyServerConnectBody)
+  }
+);}
+
+
+
+export const getCopyServerNextUrl = () => {
+
+
+
+
+  return `/v1/internal/copies/next`
+}
+
+/**
+ * @summary The server is idle: is a copy wanted? (every minute)
+ */
+export const copyServerNext = async ( options?: Parameters<typeof apiFetch>[1]): Promise<CopyServerNextResponse> => {
+
+  return apiFetch<CopyServerNextResponse>(getCopyServerNextUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getCopyServerReportUrl = () => {
+
+
+
+
+  return `/v1/internal/copies/report`
+}
+
+/**
+ * @summary How a copy goes and how it ended (may be sent again)
+ */
+export const copyServerReport = async (copyServerReportBody: CopyServerReportBody, options?: Parameters<typeof apiFetch>[1]): Promise<OkResponse> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<OkResponse>(getCopyServerReportUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(copyServerReportBody)
+  }
+);}
+
+
+
+export const getCopyServerFilesUrl = () => {
+
+
+
+
+  return `/v1/internal/copies/files`
+}
+
+/**
+ * @summary Short-lived links to stored photos and files
+ */
+export const copyServerFiles = async (copyServerFilesBody: CopyServerFilesBody, options?: Parameters<typeof apiFetch>[1]): Promise<CopyServerFilesResponse> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<CopyServerFilesResponse>(getCopyServerFilesUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(copyServerFilesBody)
   }
 );}
 

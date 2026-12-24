@@ -248,6 +248,29 @@ const RESULT_CHECKS = {
      or has_table_privilege('bedo_runtime', 'app.reports', 'delete') then
     raise exception 'Stopped: bedo_runtime privileges on app.reports and app.channel_comments are not as expected (nothing was kept)';
   end if;`,
+  '20261224120000': `
+  if (select count(*) from app.copy_server) <> 1 or exists (select 1 from app.copy_server where code_hash is not null or token_hash is not null) then
+    raise exception 'Stopped: app.copy_server must hold its one row, with no server connected (nothing was kept)';
+  end if;
+  if exists (select 1 from app.server_copies)
+     or not exists (select 1 from pg_indexes where schemaname = 'app' and tablename = 'server_copies' and indexname = 'server_copies_one_open'
+                    and indexdef like 'CREATE UNIQUE INDEX%') then
+    raise exception 'Stopped: app.server_copies must start empty and allow one open copy (nothing was kept)';
+  end if;
+  if (select files from app.stored_files()) <> (case when to_regclass('storage.objects') is null then 0
+      else (xpath('/row/n/text()', query_to_xml('select count(*) as n from storage.objects', false, true, '')))[1]::text::bigint end) then
+    raise exception 'Stopped: app.stored_files() does not count the stored files (nothing was kept)';
+  end if;
+  if has_table_privilege('bedo_runtime', 'app.copy_server', 'insert') or has_table_privilege('bedo_runtime', 'app.copy_server', 'delete')
+     or not has_column_privilege('bedo_runtime', 'app.copy_server', 'token_hash', 'update')
+     or not has_table_privilege('bedo_runtime', 'app.server_copies', 'insert') or has_table_privilege('bedo_runtime', 'app.server_copies', 'delete')
+     or not has_column_privilege('bedo_runtime', 'app.server_copies', 'state', 'update')
+     or has_column_privilege('bedo_runtime', 'app.server_copies', 'requested_by', 'update')
+     or not has_function_privilege('bedo_runtime', 'app.stored_files()', 'execute')
+     or (case when exists (select 1 from pg_roles where rolname = 'anon')
+              then has_function_privilege('anon', 'app.stored_files()', 'execute') else false end) then
+    raise exception 'Stopped: the privileges on the tables and the function for the copies are not as expected (nothing was kept)';
+  end if;`,
 };
 
 /**

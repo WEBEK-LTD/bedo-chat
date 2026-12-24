@@ -29,6 +29,8 @@ export abstract class MediaStorage {
   abstract remove(bucket: MediaBucket, paths: string[]): Promise<void>;
   /** Signed download URLs, in the order given; `download` makes the browser save the file under that name. */
   abstract signedUrls(bucket: MediaBucket, paths: string[], expiresInSeconds: number, download?: string | true): Promise<string[]>;
+  /** Signed download URLs for objects of any bucket, in the order given; null for an object that does not exist (D-72). */
+  abstract signedLinks(bucket: string, paths: string[], expiresInSeconds: number): Promise<Array<string | null>>;
   /** Address of an object in a public bucket (stickers). */
   abstract publicUrl(bucket: MediaBucket, path: string): string;
 }
@@ -150,6 +152,16 @@ export class SupabaseMediaStorage extends MediaStorage {
   }
 
   async signedUrls(bucket: MediaBucket, paths: string[], expiresInSeconds: number, download?: string | true): Promise<string[]> {
+    const suffix = download === undefined ? '' : `&download=${download === true ? '' : encodeURIComponent(download)}`;
+    return (await this.signedLinks(bucket, paths, expiresInSeconds)).map((link) => {
+      if (!link) {
+        throw new StorageRequestError('Storage did not sign every URL');
+      }
+      return `${link}${suffix}`;
+    });
+  }
+
+  async signedLinks(bucket: string, paths: string[], expiresInSeconds: number): Promise<Array<string | null>> {
     this.assertEnabled();
     if (paths.length === 0) return [];
     const response = await fetch(`${this.base}/object/sign/${bucket}`, {
@@ -163,13 +175,9 @@ export class SupabaseMediaStorage extends MediaStorage {
     }
     const data = (await response.json()) as Array<{ path: string | null; signedURL: string | null }>;
     const byPath = new Map(data.map((item) => [item.path, item.signedURL]));
-    const suffix = download === undefined ? '' : `&download=${download === true ? '' : encodeURIComponent(download)}`;
     return paths.map((path) => {
       const signed = byPath.get(path);
-      if (!signed) {
-        throw new StorageRequestError('Storage did not sign every URL');
-      }
-      return `${this.base}${signed}${suffix}`;
+      return signed ? `${this.base}${signed}` : null;
     });
   }
 

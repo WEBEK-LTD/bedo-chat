@@ -1,0 +1,24 @@
+[Unit]
+Description=Bedo Family: asks the site every minute whether a copy is wanted, and takes it
+# Wants and not Requires: this goes on asking when somebody stops the database for a while.
+Wants=bedo-db.service
+After=bedo-db.service network-online.target
+# Only a server that was connected with the dashboard has something to ask (bedo-copy connect).
+ConditionPathExists=/etc/bedo-db/site.token
+
+[Service]
+User=bedo-db
+Group=bedo-db
+ExecStart=/opt/bedo-db/bin/bedo-copy watch
+Restart=always
+RestartSec=60
+NoNewPrivileges=yes
+# A copy that is wanted is taken in here, with the same limits as the nightly one (bedo-copy.service).
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=200%
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target
