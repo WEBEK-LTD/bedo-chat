@@ -145,7 +145,7 @@ END
 # --- the parts ---------------------------------------------------------------------------------------------------------
 
 part_live() {
-  local code first secret took
+  local code copy first other photos secret took
   live_world
   server 9
   docker cp -q "$HERE/window.py" "$SERVER:/root/window.py"
@@ -252,8 +252,26 @@ part_live() {
   check 'it cannot move twice' says 'the site works on this server already' on bedo-live move
   check 'the way in works: a code by WhatsApp from this server' is "$(sign_in +201000000001)" 200
   check 'the dashboard works, and still knows the server' says '"name":"host.example.test"' admin show
-  check 'the nightly copies go on' says COMPLETE on bedo-copy now
+  photos=$(old -c 'select count(*) from storage.objects')
+  check 'it says that the site works here, and counts the photos and files, which stayed where they were' dashboard_counts "$photos"
+
+  # The nightly copies, now of the database that the site works with: also while the old one does not answer.
+  begin_writing away
+  copy=$(on bedo-copy now 2>&1 || true)
+  check "a copy is the same as the site's database on this server" says "COMPLETE: the new copy is the same as the site's database on this server, value for value." echo "$copy"
+  check 'with the photos and files' says "  $photos photos and files, " echo "$copy"
+  docker pause "$OLD" > /dev/null
+  copy=$(on bedo-copy now 2>&1 || true)
+  check 'the old database does not answer: a copy is complete all the same' says "COMPLETE: the new copy is the same as the site's database on this server, value for value." echo "$copy"
+  check 'and says what is missing' says 'Photos and files: left out, because the old database did not give their list.' echo "$copy"
+  docker unpause "$OLD" > /dev/null
+  end_writing away
+  check "nobody noticed: $(of away taken) messages, and nobody waited or was refused" is "$(of away waits) $(of away others)" '0 '
+  check 'the old database catches up by itself' until_true 1800 same_messages away old
   check 'it is not taken away while the site works here' says 'the site works on this server, or is on its way. It has to go back first' on bedo-live remove
+  first=$(copies)
+  check 'the copies are not taken away before it either' says 'First: bedo-live remove' remove_it
+  check 'and are all there' is "$(copies)" "$first"
 
   # Restarts, while people write.
   begin_writing restarts
@@ -273,6 +291,24 @@ part_live() {
   end_writing reboot
   check "every message is here once (it was away for $(of reboot longestPauseSeconds) seconds)" same_messages reboot own
   check 'everything runs again' is "$(on systemctl is-active bedo-live-db bedo-live.socket bedo-live@1 bedo-live@2 bedo-live-link@1 bedo-live-link@2 bedo-live-keep.timer bedo-live-update.timer | sort | uniq -c | tr -s ' ')" ' 8 active'
+
+  # One of the site's keys gets another value, while people write.
+  begin_writing keys
+  other='another-secret-of-the-same-kind-0123456789'
+  give_key too_short OTP_HMAC_SECRET too-short
+  check 'a key that nobody can work with: says so' says 'OTP_HMAC_SECRET' shown too_short
+  give_key wrong SUPABASE_SERVICE_ROLE_KEY not-the-right-one
+  check 'a key that is not accepted: nothing is changed' says 'they do not work like this, so nothing was changed.' shown wrong
+  check 'a key that has to stay' says 'ACCESS_TOKEN_SECRET has to stay as it is' give_key fixed ACCESS_TOKEN_SECRET "$other"
+  check 'the keys are as they were' is "$(on grep -cE 'too-short|not-the-right-one|another-secret' /etc/bedo-live/keys.json)" 0
+  give_key right OTP_HMAC_SECRET "$other"
+  check 'another value for one of the keys' ended right 0
+  check 'it is there, and was not shown' is "$(on grep -c "\"OTP_HMAC_SECRET\":\"$other\"" /etc/bedo-live/keys.json) $(shown right | grep -c "$other")" '1 0'
+  check 'only the program can read it' is "$(on stat -c '%U %a' /etc/bedo-live/keys.json) $(on sh -c 'ls /etc/bedo-live | grep -c "keys\.[nb]"')" 'bedo-live 400 0'
+  check 'signing in works with it' is "$(sign_in +201000000003)" 200
+  check 'the website has no other keys for this server now' says 'the site works on this server, with the keys that are here' on bedo-live keys
+  end_writing keys
+  check "nobody noticed: $(of keys taken) messages, and nobody waited or was refused" is "$(of keys waits) $(of keys others)" '0 '
 
   # The way back, while people write, and somebody closes the window in the middle.
   begin_writing back
@@ -296,11 +332,11 @@ part_live() {
   check 'nothing of it is left' is "$(live_left)" ''
   check 'the site goes on' says '"status":"ok"' the_site /api/health/ready
   check 'the copies are as they were' is "$(copies)" "$first"
-  check 'and go on' says COMPLETE on bedo-copy now
+  check 'and go on, of the old database again' says 'COMPLETE: the new copy is the same as the old database, value for value.' on bedo-copy now
 }
 
 part_live_updates() {
-  local before proxy
+  local before
   ready_server 9
   # What systemd starts has no proxy of its own; the real server needs none.
   on sh -c 'mkdir -p /etc/systemd/system/bedo-live-update.service.d; printf "[Service]\nEnvironment=\"https_proxy=%s\" no_proxy=.example.test\n" "$1" > /etc/systemd/system/bedo-live-update.service.d/proxy.conf; systemctl daemon-reload' sh "${BEDO_TEST_PROXY:-}"
@@ -313,7 +349,7 @@ part_live_updates() {
 
   begin_writing good
   publish 2 'sed -i "s/The site works on this server\./The site works on this server, says the new version./" apps/api/src/server/status.ts
-    echo "create table app.of_an_update (id integer primary key, note text); insert into app.of_an_update values (1, '"''نص''"');" > supabase/migrations/20990101000000_of_an_update.sql'
+    echo "create table app.of_an_update (id integer primary key, note text); insert into app.of_an_update values (1, \$\$نص\$\$);" > supabase/migrations/20990101000000_of_an_update.sql' stays
   check 'a newer version comes by itself' until_true 6000 runs_version 2
   nap 5
   end_writing good
@@ -333,10 +369,16 @@ part_live_updates() {
   publish 4 'sed -i "s/^export async function createApp(/export async function createApp(...given: Parameters<typeof makeApp>): ReturnType<typeof makeApp> { if (given) throw new Error(\"this one does not start\"); return makeApp(...given); }\nasync function makeApp(/" apps/api/src/app.ts'
   check 'one that does not start is left out' until_true 6000 failed_version 4
   check 'the status says why' says 'but it does not work here: this one does not start' on bedo-live status
+  publish 5 'echo "create table app.half (id integer); create tabel app.nothing ();" > supabase/migrations/20990102000000_broken.sql'
+  check 'one whose update of the database does not work is left out' until_true 6000 failed_version 5
+  check 'the status says why' says 'but it does not work here: an update of the database does not work: error: syntax error at or near' on bedo-live status
+  check 'and nothing of that update is there' is "$(own -c "select to_regclass('app.half') is null, count(*) from app_meta.schema_migrations where version = '20990102000000'")" 't|0'
   end_writing broken
   check "the one before them goes on: $(of broken taken) messages, and nobody waited or was refused" is "$(of broken waits) $(of broken others)" '0 '
-  check 'and is not tried again and again' is "$(sleep 65; on journalctl -u bedo-live-update --no-pager -o cat | grep -c "A newer version of the site's program: $(commit 4 | cut -c 1-7)")" 3
-  publish 5 'sed -i "s/The site works on this server\./The site works on this server, and all is well./" apps/api/src/server/status.ts'
+  before=$(tries)
+  nap 65
+  check 'and is not tried again and again' is "$(tries)" "$before"
+  publish 6 'sed -i "s/says the new version\./and all is well./" apps/api/src/server/status.ts' stays
   check 'by hand, at once' says 'works here now.' on env "https_proxy=${BEDO_TEST_PROXY:-}" no_proxy=.example.test bedo-live update
   check 'the next good one works again' says 'and all is well.' on bedo-live status
   check 'nothing is wrong any more' is "$(on bedo-live status | grep -c 'NOT WELL')" 0
@@ -418,6 +460,18 @@ fi
 exec /root/real/cloudflared "\$@"
 END
 }
+give_key() { # give_key <window> <NAME> <value>: somebody types it when the command asks for it
+  window "$1" bedo-live key "$2"
+  until_true 300 says "$2: " shown "$1" || { shown "$1"; return 1; }
+  types "$1" "$3\n"
+  until_true 1200 on test -e "/root/$1/exit"
+  shown "$1"
+}
+dashboard_counts() { # dashboard_counts <photos and files>
+  local page
+  page=$(admin show)
+  says '"siteIsHere":true' echo "$page" && says "\"files\":$1," grep -oE '"live":\{[^}]*\}' <<< "$page"
+}
 sign_in() { # sign_in <phone>: with a code by WhatsApp; the answer's number
   local code
   the_site /api/v1/auth/otp/request -d "{\"phone\":\"$1\"}" > /dev/null
@@ -426,13 +480,21 @@ sign_in() { # sign_in <phone>: with a code by WhatsApp; the answer's number
   the_site /api/v1/auth/otp/verify -o /dev/null -w '%{http_code}' -d "{\"phone\":\"$1\",\"code\":\"$code\"}"
 }
 commit() { printf '%07d%033d' 0 "$1"; } # commit <number>
-publish() { # publish <number> <commands>: a new version on the branch main. The commands change the source
-  local folder
-  folder=$WORK/$PART.source/$1
-  mkdir -p "$folder/project"
-  the_source | tar -x -C "$folder/project"
-  (cd "$folder/project" && bash -euo pipefail -c "$2")
-  tar -czf "$SITE/source/$(commit "$1").tar.gz" -C "$folder" project
+tries() { on journalctl -u bedo-live-update --no-pager -o cat | grep -c '^Trying it, beside' || true; }
+publish() { # publish <number> <commands> [stays]: a new version on the branch main. The commands change the source; the later ones have it only when it stays
+  local folder=$WORK/$PART.source
+  if [ ! -d "$folder/main" ]; then
+    mkdir -p "$folder/main"
+    the_source | tar -x -C "$folder/main"
+  fi
+  mkdir "$folder/$1"
+  cp -a "$folder/main" "$folder/$1/project"
+  (cd "$folder/$1/project" && bash -euo pipefail -c "$2")
+  tar -czf "$SITE/source/$(commit "$1").tar.gz" -C "$folder/$1" project
+  if [ -n "${3:-}" ]; then
+    rm -rf "$folder/main"
+    cp -a "$folder/$1/project" "$folder/main"
+  fi
   commit "$1" > "$SITE/source/main.new"
   mv "$SITE/source/main.new" "$SITE/source/main"
 }
