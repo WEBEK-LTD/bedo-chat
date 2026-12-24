@@ -6,7 +6,8 @@ import { runMigrations, SiteDatabase } from '@bedo/db';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { contentOf, createSitePair, fill, type SitePair } from '../../../packages/db/test/site-pair.js';
-import { Keeper, type KeeperOptions, type KeeperReport, reportIn, siteSaysIn, type SiteSays } from '../src/server/keeper.js';
+import { Keeper, type KeeperOptions, siteSaysIn, type SiteSays } from '../src/server/keeper.js';
+import { type KeeperReport, reportIn } from '../src/server/report.js';
 import { stateIn } from '../src/server/state.js';
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
@@ -312,10 +313,20 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
 
     await write('on the server');
     expect(await has('old', 'on the server')).toBe(false);
+    // The photos and files stay at Supabase, and only the old database has the list of them.
+    expect(report()).toMatchObject({ files: null, fileBytes: null, freeBytes: expect.any(Number) });
+    await pair.old.owner.query(`create schema storage; create table storage.objects (bucket_id text, name text, metadata jsonb);
+      insert into storage.objects values ('chat-media', 'a/1', '{"size": 1000}'), ('stickers', 'b/2', '{"size": 24}'), ('stickers', 'b/3', null)`);
     await keeper().keep();
     expect(await has('old', 'on the server')).toBe(true);
     await same();
-    expect(report()).toMatchObject({ open: 'server', problem: null });
+    expect(report()).toMatchObject({ open: 'server', problem: null, files: 3, fileBytes: 1024 });
+    expect(report()!.freeBytes).toBeGreaterThan(1_000_000);
+    // Without an answer the last numbers stay, and the two databases are the same all the same.
+    await pair.old.owner.query('alter table storage.objects rename column metadata to other');
+    await keeper().keep();
+    expect(report()).toMatchObject({ problem: null, files: 3, fileBytes: 1024 });
+    await pair.old.owner.query('drop schema storage cascade');
   });
 
   it('says since when the reserve is behind, and why', async () => {

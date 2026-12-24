@@ -286,6 +286,8 @@ export const adminSpeedCheckSchema = z.object({
   databaseRoundTripMs: z.number(),
   /** True when both are known and the same; false when known and different. */
   sameRegion: z.boolean().nullable(),
+  /** D-76: both are on the owner's own server, which has no region. */
+  ownServer: z.boolean(),
 });
 export type AdminSpeedCheck = z.infer<typeof adminSpeedCheckSchema>;
 
@@ -309,6 +311,15 @@ export const adminMonitoringSchema = z.object({
   storage: z.object({ ok: z.boolean().nullable(), ms: z.number().nullable(), checkedAt: z.string().nullable() }),
   whatsappFailuresDay: z.number().int(),
   whatsappAlerts: z.boolean(),
+  /** D-76: the site runs on the owner's own server. Null: on Netlify, with the old database at Supabase. */
+  server: z
+    .object({
+      /** The old database goes on as a reserve: up to when it has everything (null: not known yet), whether that is too long ago, and why. */
+      reserve: z.object({ asOf: z.string().nullable(), late: z.boolean(), problem: z.string().nullable() }),
+      /** Free space on the disk with the live database; `low`: so little that somebody has to make room. */
+      space: z.object({ freeBytes: z.number().nullable(), low: z.boolean() }),
+    })
+    .nullable(),
   timeline: z.array(z.object({ start: z.string(), state: z.enum(MONITORING_TIMELINE_STATES) })),
   incidents: z.array(
     z.object({

@@ -1,6 +1,7 @@
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { type Equality, makeEqual, sameUpdates, settle, type SiteDatabase, transfer } from '@bedo/db';
+import { type KeeperReport, reportIn } from './report.js';
 import { stateIn } from './state.js';
 
 /**
@@ -25,20 +26,6 @@ export function siteSaysIn(text: string): SiteSays | null {
   } catch {
     return null; // a page, or something on the way
   }
-}
-
-/** What the last run found, for people (bedo-live status) and for the program. */
-export interface KeeperReport {
-  /** Which database the site works with. */
-  open: 'server' | 'old' | null;
-  /** Up to when the other one has everything, how many rows that are, and how long it took to see to that. */
-  asOf: string | null;
-  rows: number | null;
-  milliseconds: number | null;
-  /** Why the other one has not got the newest, and since when. */
-  problem: string | null;
-  since: string | null;
-  at: string;
 }
 
 export interface KeeperOptions {
@@ -302,7 +289,10 @@ export class Keeper {
       if (other === this.options.own) await this.keepWhatOnlyThisServerHas();
       const began = Date.now();
       const { rows, asOf } = await this.equalize(open, other);
-      this.report({ open: where, asOf: asOf.toISOString(), rows, milliseconds: Date.now() - began, problem: null });
+      const milliseconds = Date.now() - began;
+      // Of the photos and files only the site's pages want to know, once it works here. Without an answer the last one stays.
+      const stored = where === 'server' ? await this.options.old.storedFiles().catch(() => null) : null;
+      this.report({ open: where, asOf: asOf.toISOString(), rows, milliseconds, problem: null, ...(stored && { files: stored.files, fileBytes: stored.bytes }) });
     } catch (error) {
       await Promise.all([open.abandon(), other.abandon()]);
       this.report({ open: where, problem: `${other.name} could not be brought up to date: ${words(error)}` });
@@ -374,8 +364,18 @@ export class Keeper {
     const at = new Date().toISOString();
     const before = reportIn(this.options.folder);
     const same = before?.open === now.open ? before : null;
-    const since = now.problem ? (same?.since ?? at) : null;
-    this.write('report.json', `${JSON.stringify({ asOf: same?.asOf ?? null, rows: same?.rows ?? null, milliseconds: same?.milliseconds ?? null, ...now, since, at } satisfies KeeperReport)}\n`);
+    const report: KeeperReport = {
+      asOf: same?.asOf ?? null,
+      rows: same?.rows ?? null,
+      milliseconds: same?.milliseconds ?? null,
+      files: same?.files ?? null,
+      fileBytes: same?.fileBytes ?? null,
+      ...now,
+      since: now.problem ? (same?.since ?? at) : null,
+      freeBytes: freeSpace(path.dirname(this.options.diverged)),
+      at,
+    };
+    this.write('report.json', `${JSON.stringify(report)}\n`);
   }
 
   /** The whole file, or the one before it. */
@@ -386,18 +386,19 @@ export class Keeper {
   }
 }
 
-function read(file: string): string | null {
+/** On the disk of this folder, for a user without special rights. */
+function freeSpace(folder: string): number | null {
   try {
-    return readFileSync(file, 'utf8').trim();
+    const { bavail, bsize } = statfsSync(folder);
+    return bavail * bsize;
   } catch {
     return null;
   }
 }
 
-/** What the last run wrote down. null: there was none since the server started. */
-export function reportIn(folder: string): KeeperReport | null {
+function read(file: string): string | null {
   try {
-    return JSON.parse(readFileSync(path.join(folder, 'report.json'), 'utf8')) as KeeperReport;
+    return readFileSync(file, 'utf8').trim();
   } catch {
     return null;
   }

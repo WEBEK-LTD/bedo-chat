@@ -10,6 +10,7 @@ import { hashToken, randomToken, safeEqualHex } from '../common/crypto.js';
 import type { RequestInfo } from '../common/request-info.js';
 import { DatabaseService } from '../database/database.service.js';
 import { missingTable } from '../groups/channel-comments.feature.js';
+import { ownServer } from '../server/report.js';
 import { ipBucket, RateLimitService } from '../state/rate-limit.service.js';
 import { MediaStorage } from '../storage/media-storage.js';
 import type { AdminContext } from './admin-auth.service.js';
@@ -82,6 +83,10 @@ export class ServerCopiesService {
         from app.stored_files() as stored
       `.execute(db);
       const numbers = live.rows[0]!;
+      // The photos and files are still at Supabase when the site runs on the owner's server, and its own database has no
+      // list of them. The program that keeps both databases the same asks the old one (keeper.ts).
+      const here = ownServer();
+      const files = here ? { files: here.report?.files ?? null, fileBytes: here.report?.fileBytes ?? null } : { files: Number(numbers.files), fileBytes: Number(numbers.bytes) };
       // A copy is on the connected server when that one has told of it since it was connected.
       const copies = db
         .selectFrom('app.server_copies as c')
@@ -130,7 +135,8 @@ export class ServerCopiesService {
                 lastSeenAt: iso(server.last_seen_at),
                 answering: Date.now() - new Date(server.last_seen_at).getTime() < silentMinutes * 60_000,
               },
-        live: { users: Number(numbers.users), chats: Number(numbers.chats), messages: Number(numbers.messages), files: Number(numbers.files), fileBytes: Number(numbers.bytes) },
+        siteIsHere: here !== null,
+        live: { users: Number(numbers.users), chats: Number(numbers.chats), messages: Number(numbers.messages), ...files },
         current: current ? view(current) : null,
         newest: newest ? view(newest) : null,
         copies: ended.map((row) => ({ ...view(row), onServer: row.on_server })),

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { reportIn } from './keeper.js';
+import { reportIn } from './report.js';
 import { stateIn } from './state.js';
 import { statusLines, type UpdatesReport } from './status.js';
 

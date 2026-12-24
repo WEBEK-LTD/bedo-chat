@@ -558,6 +558,8 @@ export interface Move {
   open(where: Place): Promise<void>;
   /** All of it by the server's own program (apps/api/src/server/keeper-main.ts): whether that worked, and what it said. */
   run(what: 'keep' | 'check' | 'move' | 'back'): Promise<{ worked: boolean; said: string }>;
+  /** What that program found last (report.json, server/report.ts), with something else in it. */
+  found(change: object): void;
 }
 
 type Place = 'site' | 'server';
@@ -714,9 +716,15 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
           BEDO_MIGRATIONS: path.join(repoRoot, 'supabase/migrations'),
           BEDO_STATE_FOLDER: stateFolder,
           BEDO_KEPT: stateFolder,
+          // It would keep a copy of what only the server has. In these tests nothing ever is only there.
+          BEDO_PG_DUMP: 'false',
         };
         execFile('node', ['dist/server/keeper-main.js', what], { cwd: path.join(repoRoot, 'apps/api'), env }, (error, stdout, stderr) => resolve({ worked: !error, said: stdout + stderr }));
       });
+    },
+    found(change) {
+      const file = path.join(stateFolder, 'report.json');
+      writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), ...change }));
     },
   };
 

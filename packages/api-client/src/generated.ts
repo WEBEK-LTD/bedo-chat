@@ -4216,6 +4216,28 @@ export type AdminMonitoringStorage = {
   checkedAt: string | null;
 };
 
+export type AdminMonitoringServerReserve = {
+  /** @nullable */
+  asOf: string | null;
+  late: boolean;
+  /** @nullable */
+  problem: string | null;
+};
+
+export type AdminMonitoringServerSpace = {
+  /** @nullable */
+  freeBytes: number | null;
+  low: boolean;
+};
+
+/**
+ * @nullable
+ */
+export type AdminMonitoringServer = {
+  reserve: AdminMonitoringServerReserve;
+  space: AdminMonitoringServerSpace;
+} | null;
+
 export type AdminMonitoringTimelineItemState = typeof AdminMonitoringTimelineItemState[keyof typeof AdminMonitoringTimelineItemState];
 
 
@@ -4265,6 +4287,8 @@ export interface AdminMonitoring {
   storage: AdminMonitoringStorage;
   whatsappFailuresDay: number;
   whatsappAlerts: boolean;
+  /** @nullable */
+  server: AdminMonitoringServer;
   timeline: AdminMonitoringTimelineItem[];
   incidents: AdminMonitoringIncidentsItem[];
 }
@@ -4304,10 +4328,16 @@ export type AdminServerCopiesLive = {
   chats: number;
   /** @minimum 0 */
   messages: number;
-  /** @minimum 0 */
-  files: number;
-  /** @minimum 0 */
-  fileBytes: number;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  files: number | null;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  fileBytes: number | null;
 };
 
 export type AdminServerCopiesCurrentState = typeof AdminServerCopiesCurrentState[keyof typeof AdminServerCopiesCurrentState];
@@ -4592,6 +4622,7 @@ export type AdminServerCopiesKeys = {
 export interface AdminServerCopies {
   /** @nullable */
   server: AdminServerCopiesServer;
+  siteIsHere: boolean;
   live: AdminServerCopiesLive;
   /** @nullable */
   current: AdminServerCopiesCurrent;
@@ -4734,6 +4765,7 @@ export interface AdminSpeedCheck {
   databaseRoundTripMs: number;
   /** @nullable */
   sameRegion: boolean | null;
+  ownServer: boolean;
 }
 
 export type AdminUsersResponseUsersItemStatus = typeof AdminUsersResponseUsersItemStatus[keyof typeof AdminUsersResponseUsersItemStatus];

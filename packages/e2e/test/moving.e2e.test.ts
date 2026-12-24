@@ -1,12 +1,18 @@
 import { type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { API_URL, launchBrowser, query, type Stack, startStack, waitForCode, WEB_URL } from './stack.js';
+import { ADMIN_PASSWORD, ADMIN_URL, API_URL, createAdmin, launchBrowser, query, type Stack, startStack, totpNow, waitForCode, WEB_URL } from './stack.js';
+
+/** Set E2E_SCREENSHOTS=<folder> to save screenshots of the dashboard's pages about the server. */
+async function shot(page: Page, name: string) {
+  if (process.env.E2E_SCREENSHOTS) await page.screenshot({ path: `${process.env.E2E_SCREENSHOTS}/${name}.png`, fullPage: true });
+}
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
 
 const ANA = '+201000074001';
 const BEN = '+201000074002';
 const CARL = '+201000074003';
+const HEAD = '+201000074009';
 
 /**
  * D-76: the day of the move, seen from two open apps. The site's own database is closed, its data is copied to the
@@ -21,6 +27,8 @@ describe.runIf(enabled).each([
   let browser: Browser;
   let ana: Page;
   let ben: Page;
+  /** Of the Super Admin's authenticator. */
+  let headSecret: Buffer;
   const contexts: BrowserContext[] = [];
 
   async function newPage(): Promise<Page> {
@@ -63,6 +71,7 @@ describe.runIf(enabled).each([
   beforeAll(async () => {
     stack = await startStack({ move: front });
     browser = await launchBrowser();
+    headSecret = await createAdmin(stack, HEAD, 'Head Office', 'super_admin');
     for (const phone of [ANA, BEN, CARL]) {
       await query(stack.ownerUrl, 'insert into app.academy_phone_list (phone, added_by) values ($1, gen_random_uuid())', [phone]);
     }
@@ -152,6 +161,49 @@ describe.runIf(enabled).each([
     expect(await stack.minuteCall()).toBe(200);
     await expect.poll(() => checks(stack.move.serverUrl)).toBe(before.server + 1);
     expect(await checks(stack.ownerUrl)).toBe(before.site);
+  });
+
+  it('shows the owner where the site works now, and whether the old database goes on as a reserve', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+    contexts.push(context);
+    const admin = await context.newPage();
+    const open = async (page: string) => {
+      await admin.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: page }).click();
+      await admin.getByRole('heading', { name: page, exact: true }).waitFor();
+    };
+    const tile = (label: string) => admin.getByText(label, { exact: true }).locator('xpath=..').innerText();
+    await admin.goto(`${ADMIN_URL}/login`);
+    await admin.getByLabel('Phone number').fill(HEAD);
+    await admin.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD);
+    await admin.getByRole('button', { name: 'Continue' }).click();
+    await admin.getByLabel('Authenticator code').fill(totpNow(headSecret));
+    await admin.getByRole('button', { name: 'Sign in' }).click();
+    await admin.getByRole('heading', { name: 'Overview' }).waitFor();
+    await admin.getByText('Both run on your own server.').waitFor();
+
+    // The program that keeps the reserve has not run here yet, and then it has.
+    await open('Site monitoring');
+    expect(await tile('Reserve at Supabase')).toContain('Not known yet');
+    const kept = await stack.move.run('keep');
+    expect(kept, kept.said).toMatchObject({ worked: true });
+    expect(await stored(stack.ownerUrl)).toEqual(await stored(stack.move.serverUrl));
+    await admin.reload();
+    await open('Site monitoring');
+    expect(await tile('Reserve at Supabase')).toMatch(/Up to date\s+Has everything up to /);
+    expect(await tile("Free on the server's disk")).toMatch(/\d GB/);
+    expect(await admin.getByTestId('server-warnings').count()).toBe(0);
+    await shot(admin, `61-admin-monitoring-own-server-${front}`);
+
+    stack.move.found({ asOf: new Date(Date.now() - 125 * 60_000).toISOString(), problem: 'the old database could not be brought up to date: connect ETIMEDOUT', freeBytes: 3.2 * 1024 ** 3 });
+    await admin.reload();
+    await open('Site monitoring');
+    expect(await tile('Reserve at Supabase')).toContain('2 h 5 min behind');
+    expect(await tile("Free on the server's disk")).toContain('3.2 GB');
+    const warnings = admin.getByTestId('server-warnings');
+    await warnings.getByText('The reserve gets nothing new.').waitFor();
+    await warnings.getByText('connect ETIMEDOUT').waitFor();
+    await warnings.getByText('The disk of the server is nearly full.').waitFor();
+    await shot(admin, `62-admin-monitoring-own-server-warnings-${front}`);
   });
 
   it('comes back in the same way, with everything that was written on the server', async () => {

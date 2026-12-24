@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { siteKeys } from '@bedo/config';
 import { type AdminServerCopies, COPY_SERVER_HEADER, SERVER_COPY_RULES, SERVER_KEYS_PURPOSE } from '@bedo/contracts';
@@ -92,7 +95,19 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
   it('shows what the live site holds before any server is connected, and asks for no copy', async () => {
     await query(ctx.ownerUrl, "insert into app.users (phone, name) values ('+201000000001', 'One'), ('+201000000002', 'Two')");
     const users = (await query<{ n: number }>(ctx.ownerUrl, 'select count(*)::int as n from app.users')).rows[0]!.n;
-    expect(await page()).toEqual({ server: null, live: { users, chats: 0, messages: 0, files: 2, fileBytes: 1024 }, current: null, newest: null, copies: [], keys: null });
+    const nothing = { server: null, current: null, newest: null, copies: [], keys: null };
+    expect(await page()).toEqual({ ...nothing, siteIsHere: false, live: { users, chats: 0, messages: 0, files: 2, fileBytes: 1024 } });
+    // On the owner's server (D-76) its database has no list of the files: the program that keeps the reserve counts them.
+    const folder = mkdtempSync(path.join(tmpdir(), 'bedo-report-'));
+    process.env.BEDO_STATE_FILE = path.join(folder, 'state');
+    try {
+      expect(await page()).toEqual({ ...nothing, siteIsHere: true, live: { users, chats: 0, messages: 0, files: null, fileBytes: null } });
+      writeFileSync(path.join(folder, 'report.json'), JSON.stringify({ open: 'server', files: 816, fileBytes: 68_312_866 }));
+      expect((await page()).live).toEqual({ users, chats: 0, messages: 0, files: 816, fileBytes: 68_312_866 });
+    } finally {
+      delete process.env.BEDO_STATE_FILE;
+      rmSync(folder, { recursive: true });
+    }
     expect((await owner.post('/v1/admin/server-copies')).status).toBe(409);
     expect((await query(ctx.ownerUrl, 'select 1 from app.server_copies')).rowCount).toBe(0);
   });

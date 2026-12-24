@@ -1,5 +1,5 @@
-import type { KeeperReport } from './keeper.js';
 import type { ServerState } from './program.js';
+import { type KeeperReport, LATE_MS, LOW_SPACE_BYTES } from './report.js';
 
 /** What `bedo-live update` wrote down, in a file beside the program. The numbers are commits of the project. */
 export interface UpdatesReport {
@@ -32,8 +32,6 @@ const at = (time: string): string => `${time.slice(0, 10)} ${time.slice(11, 19)}
 const SILENT_MS = 5 * minute;
 /** GitHub is asked every minute too, and may be away for a while. */
 const NOT_LOOKED_MS = 2 * hour;
-/** With as long a rest as it takes after a long look (keeper.ts), and before the move about once an hour. */
-const LATE_MS = { server: 15 * minute, old: 90 * minute };
 
 /** `bedo-live status`, for people: where the site works, and up to when the other database has everything. */
 export function statusLines({ report, state, updates, now }: { report: KeeperReport | null; state: ServerState; updates: UpdatesReport | null; now: Date }): string[] {
@@ -56,6 +54,10 @@ export function statusLines({ report, state, updates, now }: { report: KeeperRep
     if (report.problem) lines.push(`NOT WELL since ${at(report.since ?? report.at)}: ${report.problem}`);
   }
   if (report && now.getTime() - Date.parse(report.at) > SILENT_MS) lines.push(`NOT WELL: nothing was looked at since ${at(report.at)}. See: systemctl status bedo-live-keep.timer`);
+
+  if (report?.freeBytes != null && report.freeBytes < LOW_SPACE_BYTES) {
+    lines.push(`NOT WELL: only ${(report.freeBytes / 1024 ** 3).toFixed(1)} GB are free on the disk with this server's database. When it is full, the database stops.`);
+  }
 
   if (updates?.running && updates.running === updates.main) {
     const late = updates.looked !== null && now.getTime() - Date.parse(updates.looked) > NOT_LOOKED_MS;

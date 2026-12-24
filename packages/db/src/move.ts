@@ -157,6 +157,13 @@ export class SiteDatabase {
     await this.ask('select bedo_move.open(true)');
   }
 
+  /** How many photos and files Supabase keeps, and their size: its record of them is beside the site's tables. null: there is none. */
+  async storedFiles(): Promise<{ files: number; bytes: number } | null> {
+    const { there } = await this.ask<{ there: boolean }>("select to_regclass('storage.objects') is not null as there");
+    if (!there) return null;
+    return this.ask<{ files: number; bytes: number }>("select count(*)::float8 as files, coalesce(sum((metadata->>'size')::bigint), 0)::float8 as bytes from storage.objects");
+  }
+
   /** Everything in it in a few lines: `compare` is deploy/server/compare.sql, which the copies are compared with too. */
   async describe(compare: string): Promise<string[]> {
     const client = await this.connection();

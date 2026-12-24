@@ -56,11 +56,14 @@ describe.runIf(enabled)('Phase 10 Admin Dashboard (real Postgres, runtime role)'
       const check = await moderator.get('/v1/admin/speed-check');
       expect(check.status).toBe(200);
       // The test database is not a Supabase pooler, so its region is unknown; the server's comes from AWS_REGION.
-      expect(check.body).toMatchObject({ serverRegion: 'us-east-2', databaseRegion: null, sameRegion: null });
+      expect(check.body).toMatchObject({ serverRegion: 'us-east-2', databaseRegion: null, sameRegion: null, ownServer: false });
+      process.env.BEDO_STATE_FILE = '/run/nothing/state';
+      expect((await moderator.get('/v1/admin/speed-check')).body).toMatchObject({ serverRegion: null, databaseRegion: null, sameRegion: null, ownServer: true });
       expect(check.body.databaseRoundTripMs).toBeGreaterThanOrEqual(0);
       expect(check.body.databaseRoundTripMs).toBeLessThan(1000);
       expect(JSON.stringify(check.body)).not.toMatch(/postgres|password|@/);
     } finally {
+      delete process.env.BEDO_STATE_FILE;
       if (previous === undefined) delete process.env.AWS_REGION;
       else process.env.AWS_REGION = previous;
     }

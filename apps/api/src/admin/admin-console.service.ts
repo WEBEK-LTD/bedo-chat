@@ -27,6 +27,7 @@ import { BroadcastsService } from '../messaging/broadcasts.service.js';
 import { likePattern } from '../messaging/messages.service.js';
 import { PermissionService } from '../messaging/permissions.service.js';
 import { UpdateLogService } from '../messaging/update-log.service.js';
+import { ownServer } from '../server/report.js';
 import type { AdminContext } from './admin-auth.service.js';
 import { AdminOperationsService } from './admin-operations.service.js';
 
@@ -81,7 +82,8 @@ export class AdminConsoleService {
       times.push(performance.now() - started);
     }
     times.sort((a, b) => a - b);
-    const serverRegion = process.env.AWS_REGION?.trim() || null;
+    const here = ownServer() !== null;
+    const serverRegion = here ? null : process.env.AWS_REGION?.trim() || null;
     let databaseRegion: string | null;
     try {
       databaseRegion = /^aws-\d+-([a-z]{2}-[a-z]+-\d)\.pooler\.supabase\.com$/.exec(new URL(this.env.DATABASE_URL).hostname)?.[1] ?? null;
@@ -93,6 +95,7 @@ export class AdminConsoleService {
       databaseRegion,
       databaseRoundTripMs: Math.round(times[1]! * 10) / 10,
       sameRegion: serverRegion && databaseRegion ? serverRegion === databaseRegion : null,
+      ownServer: here,
     };
   }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { KeeperReport } from '../src/server/keeper.js';
+import type { KeeperReport } from '../src/server/report.js';
 import { howLong, statusLines, type UpdatesReport } from '../src/server/status.js';
 
 const now = new Date('2026-12-24T14:05:52.000Z');
@@ -10,6 +10,9 @@ const report = (more: Partial<KeeperReport> = {}): KeeperReport => ({
   milliseconds: 900,
   problem: null,
   since: null,
+  files: 816,
+  fileBytes: 68_312_866,
+  freeBytes: 200 * 1024 ** 3,
   at: '2026-12-24T14:05:13.000Z',
   ...more,
 });
@@ -32,6 +35,7 @@ describe('bedo-live status (D-76)', () => {
     ]);
     expect(say({ report: report({ open: null, problem: 'Both databases are closed.' }), state: 'closed' })).toEqual(['NOT WELL: Both databases are closed.']);
     expect(say({ report: report({ at: '2026-12-24T13:00:00.000Z' }) }).at(-1)).toBe('NOT WELL: nothing was looked at since 2026-12-24 13:00:00 UTC. See: systemctl status bedo-live-keep.timer');
+    expect(say({ report: report({ freeBytes: 3.21 * 1024 ** 3 }) }).at(-1)).toBe("NOT WELL: only 3.2 GB are free on the disk with this server's database. When it is full, the database stops.");
     // Before the move this server's database gets what is new only about once an hour: that is nothing to worry about.
     expect(say({ report: report({ open: 'old', asOf: '2026-12-24T13:00:00.000Z' }), state: 'closed' }).join()).not.toContain('NOT WELL');
   });

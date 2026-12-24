@@ -5,6 +5,8 @@ import { sql } from 'kysely';
 import { DatabaseService } from '../database/database.service.js';
 import { WaabekSender } from '../delivery/waabek.client.js';
 import { WaabekKeyProvider } from '../delivery/waabek-key.provider.js';
+import { LATE_MS, LOW_SPACE_BYTES, ownServer } from '../server/report.js';
+import { EphemeralStore } from '../state/ephemeral.store.js';
 import { CHAT_MEDIA_BUCKET, MediaStorage } from '../storage/media-storage.js';
 
 /** Site monitoring rules (Phase 14.5). */
@@ -19,6 +21,8 @@ export const MONITORING_RULES = {
   /** One database step slower than this opens an incident; faster than the second value closes it. */
   slowDatabaseMs: 1500,
   normalDatabaseMs: 500,
+  /** D-76: the reserve gets what is new every minute. Without anything new for this long, the Super Admins are told. */
+  reserveLateMinutes: 60,
   keepChecksDays: 30,
   keepIncidentsDays: 180,
   timelineBuckets: 144,
@@ -34,6 +38,9 @@ function clock(date: Date): string {
 function minutesBetween(from: Date, to: Date): number {
   return Math.max(1, Math.round((to.getTime() - from.getTime()) / 60_000));
 }
+
+const DAY_MS = 24 * 60 * 60_000;
+const gigabytes = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
 
 interface Measured {
   databaseMs: number;
@@ -58,6 +65,7 @@ export class MonitoringService {
     @Inject(MediaStorage) private readonly storage: MediaStorage,
     @Inject(WaabekSender) private readonly waabek: WaabekSender,
     @Inject(WaabekKeyProvider) private readonly keys: WaabekKeyProvider,
+    @Inject(EphemeralStore) private readonly state: EphemeralStore,
   ) {}
 
   private get db() {
@@ -152,9 +160,41 @@ export class MonitoringService {
       } else if (measured.databaseMs < MONITORING_RULES.normalDatabaseMs) {
         await this.closeIncident('database_slow', now, 'Bedo Family: the database is answering at normal speed again.');
       }
+
+      await this.watchServer(now);
     } catch (error) {
       this.logger.error(`Site check failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /**
+   * D-76: on the owner's server two more things can go wrong while the site itself works, so that nobody would notice.
+   * The old database gets nothing new, and is no reserve then if the server is lost. And the disk fills up, which would
+   * stop the live database.
+   */
+  private async watchServer(now: Date): Promise<void> {
+    const report = ownServer()?.report;
+    if (report?.open !== 'server') return;
+    const since = report.asOf ?? report.since;
+    const late = since !== null && now.getTime() - Date.parse(since) > MONITORING_RULES.reserveLateMinutes * 60_000;
+    await this.tellOnce('reserve', late, {
+      wrong: `Bedo Family: the reserve database has got nothing new since ${since ? clock(new Date(since)) : ''} (Cairo time). The website works. "bedo-live status" on the server says why.`,
+      right: 'Bedo Family: the reserve database has everything again.',
+    });
+    const free = report.freeBytes;
+    if (free !== null) {
+      await this.tellOnce('space', free < LOW_SPACE_BYTES, {
+        wrong: `Bedo Family: only ${gigabytes(free)} GB are free on the disk of the server. The website works, but it stops when the disk is full. Please make room.`,
+        right: `Bedo Family: the disk of the server has enough space again (${gigabytes(free)} GB).`,
+      });
+    }
+  }
+
+  /** Once a day as long as it is wrong, and once when it is right again. */
+  private async tellOnce(what: string, isWrong: boolean, words: { wrong: string; right: string }): Promise<void> {
+    const key = `monitoring:${what}`;
+    const isNews = isWrong ? await this.state.setIfAbsent(key, '', DAY_MS) : (await this.state.delete(key)) > 0;
+    if (isNews) await this.tellAdmins(isWrong ? words.wrong : words.right);
   }
 
   /** "Check now" in the dashboard. */
@@ -205,13 +245,27 @@ export class MonitoringService {
     if (closed?.alerted_at) await this.alert(closed.id, 'recovery_alerted_at', message);
   }
 
-  /** WhatsApp to every active Super Admin (when alerts are on and a Waabek key is saved). */
   private async alert(incidentId: string, column: 'alerted_at' | 'recovery_alerted_at', message: string): Promise<void> {
+    if (!(await this.tellAdmins(message))) return;
+    try {
+      const at = new Date();
+      await this.db
+        .updateTable('app.site_incidents')
+        .set(column === 'alerted_at' ? { alerted_at: at } : { recovery_alerted_at: at })
+        .where('id', '=', incidentId)
+        .execute();
+    } catch (error) {
+      this.logger.warn(`Monitoring alert not written down: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** WhatsApp to every active Super Admin (when alerts are on and a Waabek key is saved). Says whether anybody got it. */
+  private async tellAdmins(message: string): Promise<boolean> {
     try {
       const settings = await this.db.selectFrom('app.monitoring_settings').select('whatsapp_alerts').executeTakeFirst();
-      if (settings && !settings.whatsapp_alerts) return;
+      if (settings && !settings.whatsapp_alerts) return false;
       const admins = await this.db.selectFrom('app.admin_accounts').select('phone').where('role', '=', 'super_admin').where('status', '=', 'active').execute();
-      if (admins.length === 0) return;
+      if (admins.length === 0) return false;
       const key = await this.keys.currentKey();
       let delivered = 0;
       for (const admin of admins) {
@@ -222,17 +276,23 @@ export class MonitoringService {
           this.logger.warn(`Monitoring alert not delivered: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      if (delivered > 0) {
-        const at = new Date();
-        await this.db
-          .updateTable('app.site_incidents')
-          .set(column === 'alerted_at' ? { alerted_at: at } : { recovery_alerted_at: at })
-          .where('id', '=', incidentId)
-          .execute();
-      }
+      return delivered > 0;
     } catch (error) {
       this.logger.warn(`Monitoring alert not sent: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
+  }
+
+  /** D-76: what the program that keeps both databases the same has found on the owner's server. */
+  private serverView(now: Date): AdminMonitoring['server'] {
+    const here = ownServer();
+    if (!here) return null;
+    const { asOf = null, since = null, problem = null, freeBytes = null } = here.report ?? {};
+    const from = asOf ?? since;
+    return {
+      reserve: { asOf, late: from !== null && now.getTime() - Date.parse(from) > LATE_MS.server, problem },
+      space: { freeBytes, low: freeBytes !== null && freeBytes < LOW_SPACE_BYTES },
+    };
   }
 
   /** The dashboard's view: status, uptime, a 24-hour timeline and the recent incidents. */
@@ -335,6 +395,7 @@ export class MonitoringService {
       },
       whatsappFailuresDay: failures.n,
       whatsappAlerts: settings?.whatsapp_alerts ?? true,
+      server: this.serverView(now),
       timeline,
       incidents: incidents.map((incident) => ({
         id: String(incident.id),

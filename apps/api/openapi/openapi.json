@@ -8886,6 +8886,61 @@
           "whatsappAlerts": {
             "type": "boolean"
           },
+          "server": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "reserve": {
+                "type": "object",
+                "properties": {
+                  "asOf": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "late": {
+                    "type": "boolean"
+                  },
+                  "problem": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "asOf",
+                  "late",
+                  "problem"
+                ]
+              },
+              "space": {
+                "type": "object",
+                "properties": {
+                  "freeBytes": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "low": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "freeBytes",
+                  "low"
+                ]
+              }
+            },
+            "required": [
+              "reserve",
+              "space"
+            ]
+          },
           "timeline": {
             "type": "array",
             "items": {
@@ -8967,6 +9022,7 @@
           "storage",
           "whatsappFailuresDay",
           "whatsappAlerts",
+          "server",
           "timeline",
           "incidents"
         ]
@@ -9058,6 +9114,9 @@
               "answering"
             ]
           },
+          "siteIsHere": {
+            "type": "boolean"
+          },
           "live": {
             "type": "object",
             "properties": {
@@ -9074,11 +9133,17 @@
                 "minimum": 0
               },
               "files": {
-                "type": "integer",
+                "type": [
+                  "integer",
+                  "null"
+                ],
                 "minimum": 0
               },
               "fileBytes": {
-                "type": "integer",
+                "type": [
+                  "integer",
+                  "null"
+                ],
                 "minimum": 0
               }
             },
@@ -9555,6 +9620,7 @@
         },
         "required": [
           "server",
+          "siteIsHere",
           "live",
           "current",
           "newest",
@@ -9919,13 +9985,17 @@
               "boolean",
               "null"
             ]
+          },
+          "ownServer": {
+            "type": "boolean"
           }
         },
         "required": [
           "serverRegion",
           "databaseRegion",
           "databaseRoundTripMs",
-          "sameRegion"
+          "sameRegion",
+          "ownServer"
         ]
       },
       "AdminUsersResponse": {

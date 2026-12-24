@@ -5,7 +5,7 @@ import { Icon, type IconName } from '@bedo/ui';
 import { useEffect, useState } from 'react';
 import { errorMessage, formatDateTime } from '../_lib/api';
 import { SectionTitle, useLoader } from './console-ui';
-import { Button, FormError } from './ui';
+import { Button, FormError, Notice } from './ui';
 
 type Incident = AdminMonitoring['incidents'][number];
 
@@ -29,6 +29,7 @@ function duration(startedAt: string, endedAt: string | null): string {
 }
 
 const percent = (value: number | null) => (value === null ? '—' : `${value.toFixed(value === 100 ? 0 : 2)}%`);
+const gigabytes = (bytes: number | null) => (bytes === null ? '—' : `${(bytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: bytes < 10 * 1024 ** 3 ? 1 : 0 })} GB`);
 const ms = (value: number | null) => (value === null ? '—' : value < 10 ? `${value.toFixed(1)} ms` : `${Math.round(value).toLocaleString()} ms`);
 
 function Tile({ icon, label, value, note }: { icon: IconName; label: string; value: string; note?: string }) {
@@ -43,6 +44,29 @@ function Tile({ icon, label, value, note }: { icon: IconName; label: string; val
       <span className="text-[1.5rem] font-bold leading-none tracking-tight tabular-nums">{value}</span>
       {note ? <span className="text-xs text-ink-secondary">{note}</span> : null}
     </div>
+  );
+}
+
+/** D-76: once the site runs on the owner's own server, two things there need somebody although the site itself works. */
+function ServerWarnings({ server: { reserve, space } }: { server: NonNullable<AdminMonitoring['server']> }) {
+  if (!reserve.late && !space.low) return null;
+  return (
+    <Notice tone="warning">
+      <div className="flex flex-col gap-3" data-testid="server-warnings">
+        {reserve.late ? (
+          <p>
+            <strong>The reserve gets nothing new.</strong> The website works, but if the server were lost now, what was written since then would be lost too. To see more, run this on the server:{' '}
+            <code className="font-mono text-ink">bedo-live status</code>
+            {reserve.problem ? <span className="mt-1 block break-words text-ink-secondary">{reserve.problem}</span> : null}
+          </p>
+        ) : null}
+        {space.low ? (
+          <p>
+            <strong>The disk of the server is nearly full.</strong> When it is full, the website stops. Please make room on it.
+          </p>
+        ) : null}
+      </div>
+    </Notice>
   );
 }
 
@@ -180,7 +204,8 @@ export function Monitoring({ canChange, onSessionError }: { canChange: boolean; 
       {data ? (
         <>
           <StatusBanner data={data} />
-          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Uptime">
+          {data.server ? <ServerWarnings server={data.server} /> : null}
+          <section className={`grid gap-3 sm:grid-cols-2 ${data.server ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}`} aria-label="Uptime">
             <Tile icon="monitor_heart" label="Up, last 24 hours" value={percent(data.uptime.day)} note={`7 days ${percent(data.uptime.week)} · 30 days ${percent(data.uptime.month)}`} />
             <Tile icon="database" label="Database step" value={ms(data.databaseMs.last)} note={`24-hour average ${ms(data.databaseMs.average)}`} />
             <Tile
@@ -190,6 +215,17 @@ export function Monitoring({ canChange, onSessionError }: { canChange: boolean; 
               note={data.storage.checkedAt ? `${ms(data.storage.ms)}, ${formatDateTime(data.storage.checkedAt)}` : 'Checked every 5 minutes'}
             />
             <Tile icon="key" label="WhatsApp codes not delivered" value={String(data.whatsappFailuresDay)} note="Last 24 hours" />
+            {data.server ? (
+              <>
+                <Tile
+                  icon={data.server.reserve.late ? 'sync_problem' : 'cloud_done'}
+                  label="Reserve at Supabase"
+                  value={data.server.reserve.late ? (data.server.reserve.asOf ? `${duration(data.server.reserve.asOf, null)} behind` : 'Nothing new') : data.server.reserve.asOf ? 'Up to date' : '—'}
+                  note={data.server.reserve.asOf ? `Has everything up to ${formatDateTime(data.server.reserve.asOf)}` : 'Not known yet'}
+                />
+                <Tile icon="dns" label="Free on the server's disk" value={gigabytes(data.server.space.freeBytes)} note="The live database is on it" />
+              </>
+            ) : null}
           </section>
           <Timeline data={data} />
           <section aria-labelledby="incidents-title" className="flex flex-col gap-3">
@@ -225,8 +261,8 @@ export function Monitoring({ canChange, onSessionError }: { canChange: boolean; 
             </h2>
             <p className="text-sm text-ink-secondary">
               Super Admins get a WhatsApp message (through the academy&apos;s Waabek key) when file storage, WhatsApp codes or the database have a
-              problem, and when it is fixed. While the whole site is down nothing can send a message, so that alert comes the moment the site is back,
-              with how long it was down.
+              problem, and when it is fixed. {data.server ? 'Also when the reserve is an hour behind, or the disk of the server is nearly full. ' : null}
+              While the whole site is down nothing can send a message, so that alert comes the moment the site is back, with how long it was down.
             </p>
             <label className="flex items-center gap-3 text-sm">
               <input

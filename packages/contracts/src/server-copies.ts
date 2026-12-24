@@ -74,8 +74,10 @@ export const adminServerKeysRequestSchema = z.object({
 export const adminServerCopiesSchema = z.object({
   /** The connected server; null: none yet. `answering` is false when it has not called for some minutes. */
   server: z.object({ name: z.string(), connectedAt: timestamp, connectedBy: z.string().nullable(), lastSeenAt: timestamp, answering: z.boolean() }).nullable(),
-  /** What the live site holds right now, counted as the copies are. */
-  live: z.object({ users: count, chats: count, messages: count, files: count, fileBytes: count }),
+  /** D-76: the site itself runs on the owner's server. False: on Netlify and Supabase, and the server only has copies. */
+  siteIsHere: z.boolean(),
+  /** What the live site holds right now, counted as the copies are. The files are null when their number is not known. */
+  live: z.object({ users: count, chats: count, messages: count, files: count.nullable(), fileBytes: count.nullable() }),
   /** The copy that is waiting or being taken. */
   current: adminServerCopySchema.nullable(),
   /** The newest complete copy on the connected server; without a server, the newest one that was taken. */

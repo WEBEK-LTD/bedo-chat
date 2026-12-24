@@ -59,16 +59,24 @@ export function SpeedCheck({ onSessionError }: { onSessionError: (error: unknown
     >
       <Icon name={far ? 'warning' : 'check_circle'} size={22} className={`shrink-0 ${far ? 'text-danger' : 'text-success'}`} />
       <div className="flex flex-col gap-1.5">
-        <p className="font-semibold">{far ? 'Sending is slowed by distance' : 'Server and database are close together'}</p>
+        <p className="font-semibold">{!far ? 'Server and database are close together' : check.ownServer ? 'The database answers slowly' : 'Sending is slowed by distance'}</p>
         <p>
-          Website server: <span className="font-medium">{regionName(check.serverRegion)}</span>. Database:{' '}
-          <span className="font-medium">{regionName(check.databaseRegion)}</span>. One database step takes{' '}
+          {check.ownServer ? (
+            <>
+              Both run on <span className="font-medium">your own server</span>.
+            </>
+          ) : (
+            <>
+              Website server: <span className="font-medium">{regionName(check.serverRegion)}</span>. Database: <span className="font-medium">{regionName(check.databaseRegion)}</span>.
+            </>
+          )}{' '}
+          One database step takes{' '}
           <span className="font-medium" data-testid="db-round-trip">
             {check.databaseRoundTripMs.toLocaleString()} ms
           </span>
           {far ? `, so a message waits about ${perMessageSeconds.toFixed(1)} seconds before it is sent.` : '.'}
         </p>
-        {far ? (
+        {far && !check.ownServer ? (
           <p className="text-ink-secondary">
             Fix: in Netlify open this site → Cloud compute → Functions → Region → Configure → choose the database&apos;s region (
             {regionName(check.databaseRegion)}) → Save, then Deploys → Trigger deploy. Choosing a region needs Netlify Pro.

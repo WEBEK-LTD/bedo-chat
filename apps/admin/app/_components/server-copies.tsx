@@ -152,7 +152,7 @@ function State({ data, server }: { data: AdminServerCopies; server: Server }) {
 
 function Comparison({ data }: { data: AdminServerCopies }) {
   const { live, newest } = data;
-  const rows: Array<{ label: string; icon: IconName; live: number; copy: number | null; note?: string }> = [
+  const rows: Array<{ label: string; icon: IconName; live: number | null; copy: number | null; note?: string }> = [
     { label: 'Accounts', icon: 'group', live: live.users, copy: newest?.users ?? null },
     { label: 'Chats', icon: 'groups', live: live.chats, copy: newest?.chats ?? null },
     { label: 'Messages', icon: 'chat', live: live.messages, copy: newest?.messages ?? null },
@@ -183,7 +183,7 @@ function Comparison({ data }: { data: AdminServerCopies }) {
           </thead>
           <tbody className="divide-y divide-line">
             {rows.map((row) => {
-              const more = row.copy === null ? null : row.live - row.copy;
+              const more = row.live === null || row.copy === null ? null : row.live - row.copy;
               return (
                 <tr key={row.label}>
                   <th scope="row" className="p-3 text-left font-medium">
@@ -202,7 +202,7 @@ function Comparison({ data }: { data: AdminServerCopies }) {
         </table>
       </div>
       <p className="text-xs text-ink-secondary">
-        Photos and files on the live site: {megabytes(live.fileBytes)}
+        Photos and files on the live site: {live.fileBytes === null ? 'not known yet' : megabytes(live.fileBytes)}
         {newest?.fileBytes ? `, in the newest copy: ${megabytes(newest.fileBytes)}` : ''}. People keep writing after a copy, so the live site is always a little ahead.
       </p>
     </section>
@@ -282,12 +282,14 @@ function ConnectLine({ code }: { code: AdminServerCopyCode }) {
 
 function Connection({
   server,
+  siteIsHere,
   code,
   busy,
   onConnect,
   onDisconnect,
 }: {
   server: Server | null;
+  siteIsHere: boolean;
   code: AdminServerCopyCode | null;
   busy: boolean;
   onConnect: () => void;
@@ -308,6 +310,17 @@ function Connection({
             </p>
             <p className="text-ink-secondary">
               {server.answering ? 'Connected' : 'Not answering'}, last call {formatDateTime(server.lastSeenAt)}
+            </p>
+            <p data-testid="where-the-site-works">
+              {siteIsHere ? (
+                <>
+                  <strong>The site works on this server.</strong> The old database at Supabase goes on as a reserve, and gets what is new every minute.
+                </>
+              ) : (
+                <>
+                  <strong>The site works with the old database at Supabase.</strong> This server has copies of it.
+                </>
+              )}
             </p>
             <p className="text-xs text-ink-secondary">
               Connected on {formatDateTime(server.connectedAt)}
@@ -530,6 +543,7 @@ export function ServerCopies({ onSessionError }: { onSessionError: (error: unkno
           {data.server || data.copies.length > 0 ? <LastCopies copies={data.copies} /> : null}
           <Connection
             server={data.server}
+            siteIsHere={data.siteIsHere}
             code={code}
             busy={busy}
             onConnect={() =>
