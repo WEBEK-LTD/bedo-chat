@@ -299,7 +299,7 @@ part_live() {
   check 'everything runs again' is "$(on systemctl is-active bedo-live-db bedo-live.socket bedo-live@1 bedo-live@2 bedo-live-link@1 bedo-live-link@2 bedo-live-keep.timer bedo-live-update.timer | sort | uniq -c | tr -s ' ')" ' 8 active'
 
   # One of the site's keys gets another value, while people write.
-  begin_writing keys
+  begin_writing newkey
   other='another-secret-of-the-same-kind-0123456789'
   give_key too_short OTP_HMAC_SECRET too-short
   check 'a key that nobody can work with: says so' says 'OTP_HMAC_SECRET' shown too_short
@@ -313,8 +313,8 @@ part_live() {
   check 'only the program can read it' is "$(on stat -c '%U %a' /etc/bedo-live/keys.json) $(on sh -c 'ls /etc/bedo-live | grep -c "keys\.[nb]"')" 'bedo-live 400 0'
   check 'signing in works with it' is "$(sign_in +201000000003)" 200
   check 'the website has no other keys for this server now' says 'the site works on this server, with the keys that are here' on bedo-live keys
-  end_writing keys
-  check "nobody noticed: $(of keys taken) messages, and nobody waited or was refused" is "$(of keys waits) $(of keys others)" '0 '
+  end_writing newkey
+  check "nobody noticed: $(of newkey taken) messages, and nobody waited or was refused" is "$(of newkey waits) $(of newkey others)" '0 '
 
   # The way back, while people write, and somebody closes the window in the middle.
   begin_writing back
