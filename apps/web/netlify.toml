@@ -28,6 +28,9 @@
   # The Bedo Chat Supabase project (public address, not a secret): the student app's Content-Security-Policy allows
   # profile pictures and each device's private realtime channel (wss://) from this exact origin only (D-31, D-36).
   NEXT_PUBLIC_STORAGE_ORIGIN = "https://cspnnzoyuyxjiyhwzgqj.supabase.co"
+  # D-76: where the site finds the owner's server, once its own database is closed because it works there. Before that
+  # it never asks. BEDO_API_EDGE = "yes" below it, some days after the move, lets Netlify's edge go there first.
+  BEDO_API_ORIGIN = "https://api.bedochat.com"
   NODE_VERSION = "24"
   NEXT_TELEMETRY_DISABLED = "1"
   TURBO_TELEMETRY_DISABLED = "1"

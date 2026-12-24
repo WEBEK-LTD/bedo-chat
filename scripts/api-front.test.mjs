@@ -356,8 +356,12 @@ test('a build that knows the server has the edge function only with a word of it
   assert.throws(() => wanted({ BEDO_API_EDGE: 'yes' }), /BEDO_API_EDGE needs BEDO_API_ORIGIN/);
 });
 
-test('today the API is inside the site: no build is given a server yet', () => {
+test('the site knows where the server is, and asks its own API first as long as nobody has said otherwise (D-76)', () => {
   const root = new URL('../', import.meta.url);
-  for (const file of ['apps/web/netlify.toml', 'apps/admin/netlify.toml']) assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'), /^\s*BEDO_API_(?:ORIGIN|EDGE)\s*=/m, file);
+  for (const file of ['apps/web/netlify.toml', 'apps/admin/netlify.toml']) {
+    const said = readFileSync(new URL(file, root), 'utf8').match(/^\s*BEDO_API_(?:ORIGIN|EDGE)\s*=.*$/gm)?.map((line) => line.trim());
+    // The address that the installer makes on the server: api. and the site's name (deploy/server/live/install.sh).
+    assert.deepEqual(said, ['BEDO_API_ORIGIN = "https://api.bedochat.com"'], file);
+  }
   assert.ok(!existsSync(new URL('apps/web/netlify/edge-functions', root)));
 });
