@@ -165,7 +165,8 @@ install -d -o bedo-db -g bedo-db -m 0700 "$FILES"
 as_bedo sh -c 'umask 077 && cd "$0" && mkdir -p copies files work && touch copy.log' "$FILES"
 install -d -m 0755 "$PROGRAM/bin" "$PROGRAM/share"
 install -m 0755 "$HERE/bedo-copy" "$PROGRAM/bin/bedo-copy"
-install -m 0644 "$HERE/compare.sql" "$HERE/counters.sql" "$HERE/read-old.sql" "$PROGRAM/share/"
+install -m 0644 "$HERE"/{compare,counters,read-site,list-files}.sql "$PROGRAM/share/"
+rm -f "$PROGRAM/share/read-old.sql" # of an earlier version
 ln -sfn "$PROGRAM/bin/bedo-copy" /usr/local/bin/bedo-copy
 install -o root -g bedo-db -m 0640 "$HERE/pg_hba.conf" "$HERE/pg_ident.conf" "$CONFIG/"
 install -o root -g bedo-db -m 0640 "${BEDO_OLD_CA:-$HERE/supabase-root-2021.crt}" "$CONFIG/old-database.crt"

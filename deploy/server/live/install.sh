@@ -10,8 +10,9 @@
 # On the way it asks for two things, once: a Super Admin's yes in the dashboard, with which the site's keys come here, and
 # the owner's yes at Cloudflare, through which the website reaches this server. No port is opened.
 #
-# Everything lives in folders of its own (/opt/bedo-live, /etc/bedo-live, /var/lib/bedo-live). cPanel, the websites and the
-# copies are not touched. To take it away again: bedo-live remove.
+# Everything lives in folders of its own (/opt/bedo-live, /etc/bedo-live, /var/lib/bedo-live). cPanel and the websites are
+# not touched. The copies stay as they are, and their program gets its newest version: from the move on it copies this
+# server's database. To take all of this away again: bedo-live remove.
 set -Eeuo pipefail
 trap 'echo "STOPPED in line $LINENO: $BASH_COMMAND" >&2' ERR
 umask 022 # some servers give root a stricter one, and then the users that work here could not open their own programs
@@ -96,6 +97,12 @@ install -m 0755 "$HERE/bedo-live" "$PROGRAM/bin/"
 install -m 0755 "$HERE/wait-until-ready" "$HERE/pg_dump" "$TOOLS/build.sh" "$PROGRAM/share/"
 install -m 0644 "$HERE/common.sh" "$HERE/update.sh" "$TOOLS/program.sh" "$PROGRAM/share/"
 ln -sfn "$PROGRAM/bin/bedo-live" /usr/local/bin/bedo-live
+exec 8< "$FILES/copy.lock"
+flock -w 5 8 || { echo '  A copy is being taken. This goes on when it is done.' && flock -w 7200 8; } || stop 'a copy is still being taken. Try again later.'
+install -m 0755 "$HERE/../bedo-copy" "$COPIES/bin/"
+install -m 0644 "$HERE"/../{compare,counters,read-site,list-files}.sql "$COPIES/share/"
+rm -f "$COPIES/share/read-old.sql" # of an earlier version
+exec 8<&-
 fill() { sed -e "s|@DATA@|$DATA|g" -e "s|@COPIES@|$FILES|g" "$1"; }
 RESTART='' # whether the database has to start again for what is new
 [ "$(fill "$HERE/postgresql.conf")" = "$(cat "$CONFIG/postgresql.conf" 2> /dev/null)" ] || RESTART=yes

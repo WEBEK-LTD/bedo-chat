@@ -60,19 +60,32 @@ test('a copy has every schema of the migrations, and is compared by the same one
   }
   // app_meta is made by the migrator (packages/db), extensions by bedo-copy itself.
   const site = [...new Set([...made, 'app_meta'])].filter((name) => name !== 'extensions').sort();
-  assert.deepEqual([...read('read-old.sql').matchAll(/--schema=(\w+)/g)].map(([, name]) => name).sort(), site);
+  assert.deepEqual([...read('read-site.sql').matchAll(/--schema=(\w+)/g)].map(([, name]) => name).sort(), site);
   for (const file of ['compare.sql', 'counters.sql']) {
     const compared = /where (?:n\.)?nspname in \(([^)]+)\)/.exec(read(file))?.[1];
     assert.deepEqual(compared?.split(',').map((name) => name.trim().replaceAll("'", '')).sort(), site, file);
   }
 });
 
-test('the old database is only read: the programs of the server send it nothing else', () => {
-  assert.match(read('read-old.sql'), /^begin transaction isolation level repeatable read, read only;$/m);
-  const words = ['read-old.sql', 'compare.sql', 'counters.sql'].map(read).join('\n').replace(/--.*$/gm, '');
-  assert.doesNotMatch(words, /^\s*(insert|update|delete|truncate|drop|alter|create|grant|revoke)\b/im);
-  // The copying program opens the old database in one place only.
-  assert.equal(read('bedo-copy').match(/psql "\$OLD"/g)?.length, 1);
+test('the database that the site works with is only read: the copies send it nothing else', () => {
+  assert.match(read('read-site.sql'), /^begin transaction isolation level repeatable read, read only;$/m);
+  const files = ['compare.sql', 'counters.sql', 'list-files.sql', 'read-site.sql'];
+  assert.doesNotMatch(files.map(read).join('\n').replace(/--.*$/gm, ''), /^\s*(insert|update|delete|truncate|drop|alter|create|grant|revoke)\b/im);
+  // The program opens it with these files only: one reading; the list of the photos and files, which is always in the old
+  // one; and the question whether the site works with the database on this server (D-76).
+  assert.deepEqual(
+    [...read('bedo-copy').matchAll(/psql "\$(SOURCE|OLD|OWN)" [^>]*?(?:share\/([\w-]+\.sql)" >|-c '([^']+)')/g)].map(([, database, file, question]) => [database, file ?? question]),
+    [
+      ['OWN', 'select state from bedo_move.state()'],
+      ['SOURCE', 'read-site.sql'],
+      ['OLD', 'list-files.sql'],
+    ],
+  );
+  // Both installers bring all of them.
+  for (const installer of ['install.sh', 'live/install.sh']) {
+    const brought = /\{([\w,-]+)\}\.sql "\$(?:PROGRAM|COPIES)\/share\/"$/m.exec(read(installer))?.[1].split(',').map((name) => `${name}.sql`);
+    assert.deepEqual(brought?.sort(), files, installer);
+  }
 });
 
 test('a counter of the copy has to stand between the two readings of the old one', () => {
@@ -178,7 +191,7 @@ test('the live site on the server: its programs get every setting that they ask 
   const unit = read('live/bedo-live@.service');
   const own = { BEDO_READY_FILE: /^Environment=BEDO_READY_FILE=\/run\/bedo-live-%i\/ready$/m };
   // BEDO_LISTEN is for a program without systemd; the two times are for tests, and for somebody who wants others.
-  for (const name of asked('main.ts', 'run.ts', 'settings.ts', 'keys-main.ts', 'checks-main.ts', 'try-main.ts')) {
+  for (const name of asked('main.ts', 'run.ts', 'settings.ts', 'keys-main.ts', 'key-main.ts', 'checks-main.ts', 'try-main.ts')) {
     if (name !== 'BEDO_LISTEN') assert.ok(settings('program.env').includes(name) || own[name]?.test(unit), `program.env: ${name}`);
   }
   for (const name of asked('keeper-main.ts')) {
@@ -186,7 +199,7 @@ test('the live site on the server: its programs get every setting that they ask 
   }
   // Every program that the server starts is one that the project has.
   const programs = new Set([...`${common}${command}${update}${readdirSync(server('live')).filter((name) => name.endsWith('.service')).map((name) => read(`live/${name}`)).join('')}`.matchAll(/([\w-]*main)\.js/g)].map(([, name]) => name));
-  assert.deepEqual([...programs].sort(), ['checks-main', 'keeper-main', 'keys-main', 'main', 'status-main', 'try-main']);
+  assert.deepEqual([...programs].sort(), ['checks-main', 'keeper-main', 'key-main', 'keys-main', 'main', 'status-main', 'try-main']);
   for (const name of programs) assert.ok(source(`${name}.ts`), name);
 });
 

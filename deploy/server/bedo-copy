@@ -6,9 +6,10 @@
 #   bedo-copy connect CODE    connect this server with the Admin Dashboard (Server copies -> Connect a server)
 #   bedo-copy key             the lines that let this server read the old database (nothing in them is secret)
 #
-# The old database is only read, by a user that may not write anything there. Every copy goes into a new database of its
-# own, and is accepted only when every table is the same, value for value, as in the old database at the moment the copy
-# was taken. A copy that was cut off or is different is thrown away, and the earlier ones stay as they are.
+# The database that the site works with is only read, by a user that may not write anything there. Every copy goes into a
+# new database of its own, and is accepted only when every table is the same, value for value, as in the site's database at
+# the moment the copy was taken. A copy that was cut off or is different is thrown away, and the earlier ones stay as they
+# are. The site works with the old database, or with one on this server once it has moved here (bedo-live).
 #
 # Once connected, this server asks the site every minute whether a copy is wanted. It is always this server that calls,
 # so nothing on it is open to the internet.
@@ -27,6 +28,8 @@ export PATH=$PROGRAM/pgsql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 export LD_LIBRARY_PATH=$PROGRAM/pgsql/lib
 export LC_ALL=C.UTF-8 PGAPPNAME=bedo-copy
 export OLD="host=$OLD_HOST port=$OLD_PORT dbname=$OLD_DATABASE user=$OLD_USER passfile=$CONFIG/old-database.pass sslmode=verify-full sslrootcert=$CONFIG/old-database.crt gssencmode=disable connect_timeout=20 keepalives_idle=20 keepalives_interval=10 keepalives_count=6"
+# The site's own database on this server, when the site is installed here (deploy/server/live).
+OWN='host=/run/bedo-live-db dbname=bedo user=bedo_copy connect_timeout=20'
 
 say() { printf '%s\n' "$*" | tee -a "$LOG" || true; } # a log that cannot be written ends no copy
 here() { psql -X -qAt -v ON_ERROR_STOP=1 -h /run/bedo-db -U postgres "$@"; }
@@ -115,6 +118,7 @@ deliver() { # tells the site how the copies ended, those it has not confirmed ye
 # --- one copy (as the user bedo-db) -------------------------------------------------------------------------------------
 
 REASON='' STAMP='' WORK='' LIST_ERROR='' NUMBERS=()
+SOURCE=$OLD FROM='the old database' # which database the copy is taken of, and what people call it
 DONE='' # database: the copy of the database is complete and in its place; all: its photos and files are counted too
 
 lock() { # lock <seconds>: one copy at a time; waits that long for the other one
@@ -146,7 +150,7 @@ ended() { # however a copy ends: when it was not accepted, nothing of it stays
     rm -rf "$WORK" "$FILES/copies/bedo_$STAMP".* || true
     remember failed 0 0 0 0 0 0 "$REASON" - - - || true
     say "NOT accepted: $REASON"
-    say "The earlier copies are as they were, and nothing was changed in the old database."
+    say "The earlier copies are as they were, and nothing was changed in $FROM."
     deliver > /dev/null 2>&1 || true
     exit 1
   fi
@@ -179,28 +183,55 @@ counters_out_of_place() { # what counters.sql said of the old database before an
     END { for (name in most) if (!(name in seen)) printf "  the counter %s is missing\n", name }' "$@"
 }
 
-read_old_database() {
+refused_before() { [ -n "$(find "$FILES/refused" -mmin -10 2> /dev/null)" ]; }
+refused_until() { echo "the old database refused this server a moment ago; the next try is possible after $(date -u -d "@$(($(stat -c %Y "$FILES/refused") + 600))" '+%H:%M UTC')"; }
+
+is_refusal() { # is_refusal <what psql said>: the old database counts these and shuts an address out, so the next one has to wait
+  [[ $1 == *'connection to server'*FATAL* ]] || return 1
+  touch "$FILES/refused"
+}
+
+read_site() { # reads the database that the site works with. Fails when the site works with none, because it is just moving
   local problem
-  psql "$OLD" -X -qAt -v compare="$PROGRAM/share/compare.sql" -v answer="$WORK/old.txt" -v extensions="$WORK/extensions.txt" \
+  SOURCE=$OLD FROM='the old database'
+  if [ "$(psql "$OWN" -X -qAt -c 'select state from bedo_move.state()' 2> /dev/null)" = open ]; then
+    SOURCE=$OWN FROM="the site's database on this server"
+  elif refused_before; then
+    fail "$(refused_until)"
+  fi
+  export SOURCE
+  rm -f "$WORK/closed"
+  psql "$SOURCE" -X -qAt -v compare="$PROGRAM/share/compare.sql" -v answer="$WORK/old.txt" -v extensions="$WORK/extensions.txt" \
     -v counters="$PROGRAM/share/counters.sql" -v before="$WORK/before.txt" -v after="$WORK/after.txt" -v files="$WORK/files.part" \
-    -f "$PROGRAM/share/read-old.sql" > /dev/null 2> "$WORK/errors.txt" || true
+    -v list="$PROGRAM/share/list-files.sql" -f "$PROGRAM/share/read-site.sql" > /dev/null 2> "$WORK/errors.txt" || true
+  [ ! -e "$WORK/closed" ] || return 1
   problem=$(first_error "$WORK/errors.txt")
   if [ -e "$WORK/copy.complete" ] && [ -e "$WORK/read.complete" ]; then
     LIST_ERROR=$problem # only the list of the photos and files can be missing now
-    return
+    [ "$SOURCE" = "$OLD" ] || list_files
+    return 0
+  fi
+  if [ "$SOURCE" = "$OLD" ] && is_refusal "$problem"; then
+    fail "$FROM does not let this server in: $(after 'FATAL:' "$problem")"
   fi
   case $problem in
-    *'connection to server'*FATAL*)
-      # The old database counts refused sign-ins and shuts an address out for a while, so the next one has to wait.
-      touch "$FILES/refused"
-      fail "the old database does not let this server in: $(after 'FATAL:' "$problem")" ;;
     *'connection to server'* | *'could not translate host name'*)
-      fail "the old database could not be reached: $(after 'failed:' "$problem")" ;;
-    *) fail "reading the old database was cut off: ${problem:-no answer}" ;;
+      fail "$FROM could not be reached: $(after 'failed:' "$problem")" ;;
+    *) fail "reading $FROM was cut off: ${problem:-no answer}" ;;
   esac
 }
 
-# Photos and files. The old database lists them (read-old.sql): size, MD5, what to ask the site for, and the whole record,
+list_files() { # the photos and files stay where they are, also when the site has moved here: the old database lists them
+  if refused_before; then
+    LIST_ERROR="$(refused_until)"
+    return
+  fi
+  psql "$OLD" -X -qAt -v files="$WORK/files.part" -f "$PROGRAM/share/list-files.sql" > /dev/null 2> "$WORK/errors.txt" || true
+  LIST_ERROR=$(first_error "$WORK/errors.txt")
+  is_refusal "$LIST_ERROR" || true
+}
+
+# Photos and files. The old database lists them (list-files.sql): size, MD5, what to ask the site for, and the whole record,
 # one line for each. They are kept once, in $FILES/files, under their MD5: a name from outside is never a name here.
 
 kept_files() { find "$FILES/files" -type f -printf '%f\n'; }
@@ -254,7 +285,7 @@ finish() { # the database of this copy is in its place: which of its photos and 
   fi
   remember complete "${NUMBERS[@]}" - "${files:--}" "${size:--}" "${missing:--}"
   DONE=all
-  say 'COMPLETE: the new copy is the same as the old database, value for value.'
+  say "COMPLETE: the new copy is the same as $FROM, value for value."
   say "  ${NUMBERS[0]} tables, $(thousands "${NUMBERS[1]}") rows: ${NUMBERS[2]} users, ${NUMBERS[3]} chats, $(thousands "${NUMBERS[4]}") messages. It took $SECONDS seconds."
   [ -n "$files" ] || return 0
   [ "$files" = 0 ] || say "  $(thousands "$files") photos and files, $(megabytes "$size") MB, each one checked."
@@ -263,7 +294,7 @@ finish() { # the database of this copy is in its place: which of its photos and 
 }
 
 copy() { # with the lock
-  local name new extension free tables other wrong text
+  local name new extension free tables other wrong text tries
   STAMP=$(date -u +%Y%m%d_%H%M%S)
   # Every copy has a name of its own, also when the one before it was stopped in its first second or the clock was set back.
   while grep -qsF "bedo_$STAMP" "$HISTORY" || [ -e "$FILES/copies/bedo_$STAMP.dump" ]; do sleep 0.2; STAMP=$(date -u +%Y%m%d_%H%M%S); done
@@ -282,18 +313,19 @@ copy() { # with the lock
   mkdir "$WORK"
   mkdir -p "$FILES/files"
 
-  if [ -n "$(find "$FILES/refused" -mmin -10 2> /dev/null)" ]; then
-    fail "the old database refused this server a moment ago; the next try is possible after $(date -u -d "@$(($(stat -c %Y "$FILES/refused") + 600))" '+%H:%M UTC')"
-  fi
   free=$(df -Pm "$FILES" | awk 'NR == 2 { print $4 }')
   [ "$free" -ge 3000 ] || fail "only $free MB are free on the disk, and a copy wants 3000 MB to be safe"
 
-  say '1/4 Reading the old database (nothing is changed there)'
-  REASON='it was stopped while the old database was read'
+  say "1/4 Reading the site's database (nothing is changed there)"
+  REASON="it was stopped while the site's database was read"
   tell reading
-  read_old_database
+  for ((tries = 1; ; tries++)); do # a move of the site takes seconds
+    ! read_site || break
+    [ "$tries" -lt 40 ] || fail 'the site works neither with the old database nor with the one on this server (bedo-live status)'
+    sleep 5
+  done
   tables=$(grep -c '^table ' "$WORK/old.txt" || true)
-  [ "$tables" -gt 0 ] || fail 'the old database showed no tables at all'
+  [ "$tables" -gt 0 ] || fail "$FROM showed no tables at all"
 
   say '2/4 Writing it into a new database'
   REASON='it was stopped while the new database was written'
@@ -302,12 +334,12 @@ copy() { # with the lock
   here -d "$new" -c 'create schema extensions' -c 'grant usage on schema extensions to bedo_runtime'
   while read -r extension; do
     here -d "$new" -c "create extension \"$extension\" with schema extensions" 2> "$WORK/errors.txt" ||
-      fail "the old database uses the extension $extension: $(first_error "$WORK/errors.txt")"
+      fail "$FROM uses the extension $extension: $(first_error "$WORK/errors.txt")"
   done < "$WORK/extensions.txt"
   pg_restore --exit-on-error --single-transaction -h /run/bedo-db -U postgres -d "$new" "$WORK/copy.dump" 2> "$WORK/errors.txt" ||
     fail "writing the new database failed: $(first_error "$WORK/errors.txt")"
 
-  say '3/4 Comparing every table with the old database, value for value'
+  say "3/4 Comparing every table with $FROM, value for value"
   REASON='it was stopped while the two were compared'
   tell comparing
   { here -d "$new" -f "$PROGRAM/share/compare.sql" > "$WORK/new.txt" &&
@@ -315,11 +347,11 @@ copy() { # with the lock
     fail "the new database could not be read: $(first_error "$WORK/errors.txt")"
   if [ "$(< "$WORK/old.txt")" != "$(< "$WORK/new.txt")" ]; then
     say "$({ diff "$WORK/old.txt" "$WORK/new.txt" || true; } | head -n 20)"
-    fail 'the new database is not the same as the old one'
+    fail "the new database is not the same as $FROM"
   fi
   wrong=$(counters_out_of_place "$WORK/before.txt" "$WORK/after.txt" "$WORK/counters.txt")
   if [ -n "$wrong" ] || [ ! -s "$WORK/before.txt" ]; then
-    say "${wrong:-  the old database showed no counters}"
+    say "${wrong:-  $FROM showed no counters}"
     fail 'a counter of the new database is out of place'
   fi
 
