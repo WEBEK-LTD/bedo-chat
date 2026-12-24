@@ -564,7 +564,7 @@ END
   check 'the answer no: the firewall is left alone' says 'Left as it is' answering no
   after=$(script <<< 'cat /etc/csf/csf.conf /etc/csf/csf.pignore | sha256sum; systemctl show postgresql -p MainPID; psql --version; ls /etc/ld.so.conf.d /etc/alternatives | sha256sum; rpm -qa | sort | grep -i postgres')
   check 'the firewall and the other PostgreSQL are as they were' is "$after" "$before"
-  check 'the answer yes: the old database can be reached' says 'certificate fine' answering yes
+  check 'the answer yes: the old database can be reached' says 'certificate fine' answering $'\u2068yes\u2069' # pasted
   check 'only the port for going out was added' is "$(on diff /etc/csf/csf.conf.before-bedo-db /etc/csf/csf.conf || true)" $'4c4\n< TCP_OUT = "20,21,22,25,53,80,443,2086:2096"\n---\n> TCP_OUT = "20,21,22,25,53,80,443,2086:2096,5432"'
   check 'and the name for the watcher' is "$(on diff /etc/csf/csf.pignore.before-bedo-db /etc/csf/csf.pignore || true)" $'1a2\n> user:bedo-db'
   check 'it does not ask again' is "$([[ $(answering yes) == *'Type yes'* ]] && echo asks || echo quiet)" quiet
@@ -702,7 +702,9 @@ part_trial() { # the whole site on this server, on a copy: installed, checked, o
   window first bedo-api trial
   check 'it asks before it makes a link' until_true 1800 says 'Type yes or no: ' shown first
   check 'until then nothing listens for one' is "$(listening)" ''
-  types first 'yes\n'
+  types first '\n'
+  check 'Enter alone is no answer: it asks again' until_true 100 says 'That was neither yes nor no.' shown first
+  types first '\342\201\250yes\342\201\251\n' # pasted, with marks around it that nobody sees
   check 'the answer yes: the link' until_true 600 the_link first
   link=$(the_link first)
   check 'without the key there is nothing' is "$(on curl -q -sS -w ' %{http_code}' "$TRIAL_AT/")" $'There is nothing here.\n 404'

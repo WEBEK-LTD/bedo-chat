@@ -25,6 +25,20 @@ KEY='' PORT='' RELEASE='' FOLLOW=''
 
 stop() { trap - ERR; printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n%s\n' "$*"; }
+says_yes() { # says_yes <question>: only yes or no is an answer. Nobody at the keyboard: no
+  local answer
+  [ -t 0 ] || return 1
+  while read -r -p "  $1 Type yes or no: " answer; do
+    # Only its letters count: what is pasted can bring marks along that nobody sees.
+    answer=${answer//[^[:alpha:]]/}
+    case ${answer,,} in
+      y | yes) return 0 ;;
+      n | no) return 1 ;;
+    esac
+    echo '  That was neither yes nor no. Type one of the two words and press Enter.'
+  done
+  return 1
+}
 thousands() { sed -E ':again; s/([0-9])([0-9]{3})($|,)/\1,\2\3/; t again' <<< "$1"; }
 db() { # db <database> <options of psql>: as the owner of the server's databases
   runuser -u bedo-db -- env LD_LIBRARY_PATH="$COPIES/pgsql/lib" LC_ALL=C.UTF-8 PGOPTIONS='-c client_min_messages=warning' \
@@ -184,7 +198,7 @@ END
 }
 
 trial() {
-  local copy numbers way answer=no
+  local copy numbers way
   RELEASE=$(readlink -f "$PROGRAM/newest" || true)
   [ -e "$RELEASE/complete" ] && id bedo-trial > /dev/null 2>&1 || stop 'the program is not here yet. Run the installer again.'
   # shellcheck source=/dev/null
@@ -257,8 +271,7 @@ END
   This makes a link on the internet that leads to the trial, through Cloudflare. This server calls out for it, so no port
   is opened. The link works as long as this window is open, for four hours at most, and only with the key that is in it.
 END
-  [ ! -t 0 ] || read -r -p '  Make the link? Type yes or no: ' answer
-  if [[ $answer =~ ^[Yy] ]]; then
+  if says_yes 'Make the link?'; then
     start_program
     link
   else

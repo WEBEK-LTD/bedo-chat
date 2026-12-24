@@ -420,6 +420,7 @@ connect() {
   as_root
   if [ -z "$code" ] && [ -t 0 ]; then
     read -r -p "The code from the Admin Dashboard (Server copies, Connect a server): " code
+    code=${code//[^[:alnum:]-]/} # what is pasted can bring marks along that nobody sees
   fi
   [ -n "$code" ] || { echo 'Use: bedo-copy connect CODE, with the code from the Admin Dashboard (Server copies, Connect a server).' >&2; exit 1; }
   answer=$(site connect "{\"code\":$(quoted "$code"),\"server\":$(quoted "$(hostname -f 2> /dev/null || uname -n)")}" 2>&1) || status=$?

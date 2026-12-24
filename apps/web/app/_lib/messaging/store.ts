@@ -230,7 +230,7 @@ export class MessagingStore {
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private httpSyncing = false;
-  /** A sync was asked for while one was running: run once more after it. */
+  /** A sync was asked for while one was running, or while everything is loaded for the first time: run once more after it. */
   private syncAgain = false;
   /** Up to which seq the running sync has to get, as a heartbeat answered meanwhile says; else it runs once more too. */
   private syncUpTo = 0;
@@ -423,6 +423,7 @@ export class MessagingStore {
   private async onHeartbeat(serverSeq: number): Promise<void> {
     if (!this.initialized) {
       await this.fullFetch(serverSeq).catch(() => undefined);
+      if (this.syncAgain) await this.httpSync();
     } else if (serverSeq !== this.seq) {
       await this.httpSync(serverSeq);
     }
@@ -517,7 +518,11 @@ export class MessagingStore {
    * so a running one that gets that far is enough.
    */
   private async httpSync(upTo?: number): Promise<void> {
-    if (!this.initialized) return;
+    if (!this.initialized) {
+      // Everything is being loaded for the first time. What this is about may be newer, so it is asked for right after.
+      this.syncAgain = true;
+      return;
+    }
     if (this.httpSyncing) {
       if (upTo === undefined) this.syncAgain = true;
       else this.syncUpTo = Math.max(this.syncUpTo, upTo);

@@ -180,7 +180,7 @@ describe('the loaded messages when everything is loaded again after a long absen
   });
 });
 
-describe('opening the app again (D-73)', () => {
+describe('opening the app (D-73)', () => {
   let asked: string[];
   /** The requests on their way, answered when the test says so, with the newest update the server had then. */
   let waiting: Array<{ path: string; answer: (seq: number) => void }>;
@@ -192,11 +192,17 @@ describe('opening the app again (D-73)', () => {
     await vi.advanceTimersByTimeAsync(10);
   };
   const synced = () => asked.filter((path) => path.startsWith('/v1/sync'));
+  const open = async (kept: Cache.CachedState | null) => {
+    device.kept = kept;
+    store = new MessagingStore();
+    await store.start('ana');
+    await vi.advanceTimersByTimeAsync(10);
+  };
+  const KEPT: Cache.CachedState = { userId: 'ana', seq: 7, chats: [], messages: {}, folders: [], outbox: [] };
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.useFakeTimers();
     for (const name of ['window', 'document']) vi.stubGlobal(name, { addEventListener: () => undefined, removeEventListener: () => undefined });
-    device.kept = { userId: 'ana', seq: 7, chats: [], messages: {}, folders: [], outbox: [] };
     asked = [];
     waiting = [];
     setTransport(async <T>(path: string) => {
@@ -208,15 +214,16 @@ describe('opening the app again (D-73)', () => {
           return { seq } as T;
         case '/v1/realtime/channel':
           return { enabled: false } as T;
+        case '/v1/chats':
+          return { chats: [] } as T;
+        case '/v1/folders':
+          return { folders: [] } as T;
         case '/v1/sync':
           return { seq, updates: [], hasMore: false, resync: false, chats: [], messages: [], folders: null } as T;
         default:
           throw new ApiError(404, 'NOT_FOUND', 'Not found.');
       }
     });
-    store = new MessagingStore();
-    await store.start('ana');
-    await vi.advanceTimersByTimeAsync(10);
   });
 
   afterEach(() => {
@@ -227,6 +234,7 @@ describe('opening the app again (D-73)', () => {
   });
 
   it('asks at once for what came meanwhile, without waiting for the heartbeat', async () => {
+    await open(KEPT);
     expect(asked).toEqual(['/v1/realtime/heartbeat', '/v1/sync?since=7']);
     await answer('/v1/sync', 9);
     await answer('/v1/realtime/heartbeat', 9);
@@ -234,17 +242,34 @@ describe('opening the app again (D-73)', () => {
   });
 
   it('does not ask twice when the heartbeat is answered first', async () => {
+    await open(KEPT);
     await answer('/v1/realtime/heartbeat', 9);
     await answer('/v1/sync', 9);
     expect(synced()).toHaveLength(1);
   });
 
   it('asks again when the heartbeat knows of something newer', async () => {
+    await open(KEPT);
     await answer('/v1/realtime/heartbeat', 12);
     await answer('/v1/sync', 9);
     expect(synced()).toEqual(['/v1/sync?since=7', '/v1/sync?since=9']);
     // Once: a server that never gets there is not asked without end.
     await answer('/v1/sync', 9);
     expect(synced()).toHaveLength(2);
+  });
+
+  it('asks for what came while everything was loaded for the first time, as soon as it is there', async () => {
+    await open(null);
+    await answer('/v1/realtime/heartbeat', 5);
+    await answer('/v1/realtime/channel', 0);
+    // The list and the folders are asked for twice: at once, and again when the device knows how far the server is.
+    for (const path of ['/v1/chats', '/v1/folders']) await answer(path, 0);
+    // Meanwhile something is new (without realtime the device looks for itself every 20 seconds).
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(synced()).toEqual([]);
+    for (const path of ['/v1/chats', '/v1/folders']) await answer(path, 0);
+    expect(synced()).toEqual(['/v1/sync?since=5']);
+    await answer('/v1/sync', 6);
+    expect(synced()).toHaveLength(1);
   });
 });

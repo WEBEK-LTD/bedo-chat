@@ -20,6 +20,20 @@ PACKAGES=https://download.postgresql.org/pub/repos/yum/17/redhat
 
 stop() { trap - ERR; printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n%s\n' "$*"; }
+says_yes() { # says_yes <question>: only yes or no is an answer. Nobody at the keyboard: no
+  local answer
+  [ -t 0 ] || return 1
+  while read -r -p "  $1 Type yes or no: " answer; do
+    # Only its letters count: what is pasted can bring marks along that nobody sees.
+    answer=${answer//[^[:alpha:]]/}
+    case ${answer,,} in
+      y | yes) return 0 ;;
+      n | no) return 1 ;;
+    esac
+    echo '  That was neither yes nor no. Type one of the two words and press Enter.'
+  done
+  return 1
+}
 free_mb() { df -Pm "$1" | awk 'NR == 2 { print $4 }'; }
 download() { curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 20 "$@"; }
 as_bedo() { runuser -u bedo-db -- env LD_LIBRARY_PATH="$PROGRAM/pgsql/lib" LC_ALL=C.UTF-8 "$@"; }
@@ -240,9 +254,7 @@ if [ -f /etc/csf/csf.conf ] && command -v csf > /dev/null; then
     echo '  This server has the CSF firewall. It has to:'
     printf '    - %s\n' "${wishes[@]}"
     echo '  The files are kept as they were, with the ending .before-bedo-db'
-    answer=no
-    [ ! -t 0 ] || read -r -p '  Do that now? Type yes or no: ' answer
-    if [[ $answer =~ ^[Yy] ]]; then
+    if says_yes 'Do that now?'; then
       if ! port_is_open_in_csf && [[ ${wishes[0]} == *"port $OLD_PORT"* ]]; then
         cp -an /etc/csf/csf.conf /etc/csf/csf.conf.before-bedo-db
         sed -i -E "s/^TCP_OUT = \"\"/TCP_OUT = \"$OLD_PORT\"/; t; s/^(TCP_OUT = \"[^\"]+)\"/\1,$OLD_PORT\"/" /etc/csf/csf.conf

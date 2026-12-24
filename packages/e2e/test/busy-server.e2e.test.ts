@@ -200,11 +200,18 @@ describe.runIf(enabled)('D-67 a slow or busy server', () => {
     expect(await ana.getByRole('button', { name: 'Go to the newest message' }).count()).toBe(0);
   });
 
+  /** Opens the app on a device that has kept nothing of its chats, as on a first visit. */
+  async function forget(page: Page) {
+    // From a page without the app, which would keep what it has in its memory again a moment later.
+    await page.goto(`${WEB_URL}/privacy`);
+    await page.evaluate(() => new Promise((resolve) => (indexedDB.deleteDatabase('bedo-chat').onsuccess = resolve)));
+    await page.goto(WEB_URL);
+  }
+
   it('shows a message that arrives while the chat is still opening', async () => {
-    await ben.getByRole('button', { name: 'Back to chats' }).click();
-    // Nothing of the chat is kept on the device (as on a first visit), and its messages take a while to come.
-    await ben.evaluate(() => new Promise((resolve) => (indexedDB.deleteDatabase('bedo-chat').onsuccess = resolve)));
-    await ben.reload();
+    await forget(ben);
+    // The app has loaded what it loads at its start, so the chat's messages are asked for by opening it.
+    await ben.waitForLoadState('networkidle');
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -219,15 +226,63 @@ describe.runIf(enabled)('D-67 a slow or busy server', () => {
     });
     try {
       await ben.getByRole('button', { name: /^Ana Lopez/ }).click();
-      await expect.poll(() => asked).toBe(true);
+      await expect.poll(() => asked, { timeout: 15_000 }).toBe(true);
+      const synced = ben.waitForResponse(
+        async (response) => /\/api\/v1\/sync\?/.test(response.url()) && response.status() === 200 && (await response.text()).includes('Just in time'),
+      );
       await write(ana, 'Just in time');
-      const synced = await ben.waitForResponse((response) => /\/api\/v1\/sync\?/.test(response.url()) && response.status() === 200);
-      expect(JSON.stringify(await synced.json())).toContain('Just in time');
+      await synced;
       await ben.waitForTimeout(300);
       release();
       await messages(ben).getByText('Just in time').waitFor({ timeout: 10_000 });
     } finally {
       release();
+      await ben.unroute(/\/api\/v1\/chats\/[^/]+\/messages\?/);
+    }
+  });
+
+  it('shows a message at once that arrives while the app loads everything for the first time', async () => {
+    const gate = () => {
+      let open: () => void = () => undefined;
+      return { opened: new Promise<void>((resolve) => (open = resolve)), open: () => open() };
+    };
+    const [list, page] = [gate(), gate()];
+    /** Answers the second request only when the gate opens, with what the server had when it was asked. */
+    const second = (held: ReturnType<typeof gate>, reads: () => void) => {
+      let requests = 0;
+      return async (route: Route) => {
+        const isSecond = (requests += 1) === 2;
+        const response = await route.fetch();
+        if (isSecond) {
+          reads();
+          await held.opened;
+        }
+        await route.fulfill({ response });
+      };
+    };
+    let pageRead = false;
+    // The list of chats comes twice: at once, to be shown, and again when the device knows how far the server is. With
+    // that one it begins to follow what is new. It loads the messages of the open chat again too.
+    await ben.route(/\/api\/v1\/chats$/, second(list, () => undefined));
+    await ben.route(/\/api\/v1\/chats\/[^/]+\/messages\?/, second(page, () => (pageRead = true)));
+    try {
+      await forget(ben);
+      await ben.getByRole('button', { name: /^Ana Lopez/ }).click();
+      await messages(ben).getByText('Just in time').waitFor({ timeout: 10_000 });
+      list.open();
+      await expect.poll(() => pageRead, { timeout: 15_000 }).toBe(true);
+      await write(ana, 'Right at the start');
+      const stored = async () => (await query<{ n: number }>(stack.ownerUrl, `select count(*)::int as n from app.messages where text = 'Right at the start'`)).rows[0]!.n;
+      await expect.poll(stored, { timeout: 15_000 }).toBe(1);
+      await ben.waitForTimeout(1_000);
+      expect(await messages(ben).getByText('Right at the start').count()).toBe(0);
+      page.open();
+      // At once, and not with the next heartbeat, which can be 25 seconds away.
+      await messages(ben).getByText('Right at the start').waitFor({ timeout: 5_000 });
+    } finally {
+      list.open();
+      page.open();
+      await ben.unroute(/\/api\/v1\/chats$/);
       await ben.unroute(/\/api\/v1\/chats\/[^/]+\/messages\?/);
     }
   });
@@ -242,8 +297,7 @@ describe.runIf(enabled)('D-67 a slow or busy server', () => {
       [id, last, ANA],
     );
     await query(stack.ownerUrl, 'update app.conversations set last_seq = last_seq + 60, last_message_at = now() where id = $1', [id]);
-    await ben.evaluate(() => new Promise((resolve) => (indexedDB.deleteDatabase('bedo-chat').onsuccess = resolve)));
-    await ben.reload();
+    await forget(ben);
     await ben.getByRole('button', { name: /^Ana Lopez/ }).click();
     await messages(ben).getByText('Exercise 60', { exact: true }).waitFor({ timeout: 15_000 });
     expect(await messages(ben).getByText('Exercise 10', { exact: true }).count()).toBe(0);
