@@ -4569,6 +4569,26 @@ export type AdminServerCopiesCopiesItem = {
   onServer: boolean;
 };
 
+export type AdminServerCopiesKeysState = typeof AdminServerCopiesKeysState[keyof typeof AdminServerCopiesKeysState];
+
+
+export const AdminServerCopiesKeysState = {
+  waiting: 'waiting',
+  sealed: 'sealed',
+  taken: 'taken',
+  refused: 'refused',
+} as const;
+
+/**
+ * @nullable
+ */
+export type AdminServerCopiesKeys = {
+  state: AdminServerCopiesKeysState;
+  code: string;
+  askedAt: string;
+  expiresAt: string;
+} | null;
+
 export interface AdminServerCopies {
   /** @nullable */
   server: AdminServerCopiesServer;
@@ -4578,11 +4598,23 @@ export interface AdminServerCopies {
   /** @nullable */
   newest: AdminServerCopiesNewest;
   copies: AdminServerCopiesCopiesItem[];
+  /** @nullable */
+  keys: AdminServerCopiesKeys;
 }
 
 export interface AdminServerCopyCode {
   code: string;
   expiresAt: string;
+}
+
+export interface AdminServerKeysBody {
+  /**
+     * @minLength 1
+     * @maxLength 64
+     */
+  code: string;
+  /** @pattern ^\d{6}$ */
+  totpCode: string;
 }
 
 export interface CopyServerConnectBody {
@@ -4678,6 +4710,21 @@ export interface CopyServerFilesBody {
 export interface CopyServerFilesResponse {
   links: (string | null)[];
 }
+
+export interface CopyServerKeysBody {
+  /** @pattern ^[A-Za-z0-9_-]{43}$ */
+  publicKey: string;
+}
+
+export type CopyServerKeysResponse = {
+  state: 'waiting';
+  expiresAt: string;
+} | {
+  state: 'refused';
+} | {
+  state: 'sealed';
+  keys: string;
+};
 
 export interface AdminSpeedCheck {
   /** @nullable */
@@ -11035,6 +11082,68 @@ export const adminDisconnectCopyServer = async ( options?: Parameters<typeof api
 
 
 
+export const getAdminAllowServerKeysUrl = () => {
+
+
+
+
+  return `/v1/admin/server-copies/keys`
+}
+
+/**
+ * @summary The connected server gets the site's keys, sealed; needs a new authenticator code (D-76, Super Admin)
+ */
+export const adminAllowServerKeys = async (adminServerKeysBody: AdminServerKeysBody, options?: Parameters<typeof apiFetch>[1]): Promise<AdminServerCopies> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<AdminServerCopies>(getAdminAllowServerKeysUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(adminServerKeysBody)
+  }
+);}
+
+
+
+export const getAdminRefuseServerKeysUrl = () => {
+
+
+
+
+  return `/v1/admin/server-copies/keys`
+}
+
+/**
+ * @summary The server does not get the site's keys (D-76, Super Admin)
+ */
+export const adminRefuseServerKeys = async ( options?: Parameters<typeof apiFetch>[1]): Promise<AdminServerCopies> => {
+
+  return apiFetch<AdminServerCopies>(getAdminRefuseServerKeysUrl(),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
 export const getCopyServerConnectUrl = () => {
 
 
@@ -11168,6 +11277,44 @@ return apiFetch<CopyServerFilesResponse>(getCopyServerFilesUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(copyServerFilesBody)
+  }
+);}
+
+
+
+export const getCopyServerKeysUrl = () => {
+
+
+
+
+  return `/v1/internal/copies/keys`
+}
+
+/**
+ * @summary The server asks for the site's keys, again and again until a Super Admin has answered (D-76)
+ */
+export const copyServerKeys = async (copyServerKeysBody: CopyServerKeysBody, options?: Parameters<typeof apiFetch>[1]): Promise<CopyServerKeysResponse> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<CopyServerKeysResponse>(getCopyServerKeysUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(copyServerKeysBody)
   }
 );}
 

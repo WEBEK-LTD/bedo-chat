@@ -17,6 +17,9 @@ export const SERVER_COPY_RULES = {
   linkMinutes: 10,
   /** The connected server calls every minute; after this long without a call the dashboard says so. */
   silentAfterMinutes: 5,
+  /** D-76: how long the server's question for the site's keys waits for a yes, and the sealed keys for the server. */
+  keysMinutes: 15,
+  sealedKeysMinutes: 5,
 } as const;
 
 /** Header with the connected server's token. */
@@ -58,6 +61,16 @@ export const adminServerCopySchema = z.object({
 });
 export type AdminServerCopy = z.infer<typeof adminServerCopySchema>;
 
+/** D-76: the connected server asks for the site's keys, so that the site can run there. */
+export const adminServerKeysRequestSchema = z.object({
+  /** waiting: for a Super Admin's yes; sealed: the keys are ready for the server; taken: it has them. */
+  state: z.enum(['waiting', 'sealed', 'taken', 'refused']),
+  /** The same code stands in the window on the server. */
+  code: z.string(),
+  askedAt: timestamp,
+  expiresAt: timestamp,
+});
+
 export const adminServerCopiesSchema = z.object({
   /** The connected server; null: none yet. `answering` is false when it has not called for some minutes. */
   server: z.object({ name: z.string(), connectedAt: timestamp, connectedBy: z.string().nullable(), lastSeenAt: timestamp, answering: z.boolean() }).nullable(),
@@ -72,8 +85,16 @@ export const adminServerCopiesSchema = z.object({
    * are of a server that was connected before. (Once it is connected a server tells within a minute which copies it has.)
    */
   copies: z.array(adminServerCopySchema.extend({ onServer: z.boolean() })),
+  /** Null: the server does not ask for the site's keys. */
+  keys: adminServerKeysRequestSchema.nullable(),
 });
 export type AdminServerCopies = z.infer<typeof adminServerCopiesSchema>;
+
+/** The yes to the server's question for the keys: the code that both show, and a new code of the authenticator app. */
+export const adminServerKeysBodySchema = z.object({
+  code: z.string().trim().min(1).max(64),
+  totpCode: z.string().regex(/^\d{6}$/, 'must be 6 digits'),
+});
 
 /** Shown once: only its hash is stored. */
 export const adminServerCopyCodeSchema = z.object({ code: z.string(), expiresAt: timestamp });
@@ -122,3 +143,18 @@ export const copyServerFilesBodySchema = z.object({
 });
 /** One link for each file, in the order asked for; null: the file is not there any more. */
 export const copyServerFilesResponseSchema = z.object({ links: z.array(z.string().nullable()) });
+
+/**
+ * D-76: the server asks for the site's keys, with a public key that exists only while it waits (packages/server-crypto).
+ * It asks again and again with the same one until there is an answer.
+ */
+export const copyServerKeysBodySchema = z.object({ publicKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+export const copyServerKeysResponseSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('waiting'), expiresAt: timestamp }),
+  z.object({ state: z.literal('refused') }),
+  /** The keys as JSON (name: text), sealed for that public key. */
+  z.object({ state: z.literal('sealed'), keys: z.string() }),
+]);
+export type CopyServerKeys = z.infer<typeof copyServerKeysResponseSchema>;
+/** What they are sealed for. */
+export const SERVER_KEYS_PURPOSE = 'bedo site keys for the server v1';

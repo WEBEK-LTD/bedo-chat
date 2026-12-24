@@ -10,7 +10,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { OtpDeliveryService } from '../delivery/otp-delivery.service.js';
 import { RateLimitService } from '../state/rate-limit.service.js';
 import type { AdminContext } from './admin-auth.service.js';
-import { decryptSecret, verifyTotp } from './totp.js';
+import { confirmTotp } from './confirm-totp.js';
 
 /**
  * OTP delivery settings managed from the Admin Dashboard (D-32). The Waabek API key is encrypted here with
@@ -90,27 +90,7 @@ export class OtpSettingsService {
       throw new AppError(HttpStatus.TOO_MANY_REQUESTS, 'RATE_LIMITED', attempt.retryAfterSeconds);
     }
     const result = await this.db.transaction().execute(async (trx) => {
-      const account = await trx
-        .selectFrom('app.admin_accounts')
-        .select(['totp_secret_enc', 'totp_last_step'])
-        .where('id', '=', admin.adminId)
-        .forUpdate()
-        .executeTakeFirstOrThrow();
-      const lastStep = account.totp_last_step === null ? null : Number(account.totp_last_step);
-      const step = account.totp_secret_enc ? verifyTotp(decryptSecret(this.totpKey, account.totp_secret_enc), totpCode, Date.now(), lastStep) : null;
-      if (step === null) {
-        await this.audit.security(trx, {
-          subjectType: 'admin',
-          subjectId: admin.adminId,
-          event: 'admin_totp_failed',
-          sessionId: admin.sessionId,
-          ip: info.ip,
-          userAgent: info.userAgent,
-          details: { context: 'otp_settings', attempts: attempt.count },
-        });
-        return null;
-      }
-      await trx.updateTable('app.admin_accounts').set({ totp_last_step: step }).where('id', '=', admin.adminId).execute();
+      if (!(await confirmTotp(trx, this.audit, this.totpKey, admin, { code: totpCode, context: 'otp_settings', attempts: attempt.count, info }))) return null;
       const version = await this.storeKey(trx, apiKey, { via: 'admin_dashboard', adminId: admin.adminId });
       await this.audit.admin(trx, {
         adminId: admin.adminId,

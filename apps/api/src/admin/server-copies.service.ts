@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { type AdminServerCopies, type AdminServerCopy, type AdminServerCopyCode, type CopyServerReport, SERVER_COPY_RULES } from '@bedo/contracts';
 import type { Database } from '@bedo/db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { CODE_LETTERS } from '@bedo/server-crypto';
+import { type Kysely, type Selectable, sql, type Transaction } from 'kysely';
 import { AuditService } from '../audit/audit.service.js';
 import { AppError } from '../common/app-error.js';
 import { hashToken, randomToken, safeEqualHex } from '../common/crypto.js';
@@ -22,9 +23,6 @@ const BUSY_SILENT_MINUTES = 60;
 
 const notFound = () => new AppError(HttpStatus.NOT_FOUND, 'NOT_FOUND');
 
-/** No I, L, O or U (Crockford's base 32), so a code that is typed from a screen cannot be mistaken. */
-const CODE_LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-
 /** 80 random bits, as 7K3M-9XQD-VT2P-B6WR. */
 function newCode(): string {
   return Array.from(randomBytes(16), (byte) => CODE_LETTERS[byte % 32])
@@ -43,6 +41,9 @@ function beganAt(attempt: string): Date {
 
 /** The database's clock, read while the lock is held: what a server tells is always later than its own connection. */
 const databaseNow = sql<Date>`clock_timestamp()`;
+
+/** The one row of app.copy_server. */
+export type ConnectedServer = Selectable<Database['app.copy_server']>;
 
 const iso = (value: Date | string) => new Date(value).toISOString();
 const isoOrNull = (value: Date | string | null) => (value === null ? null : iso(value));
@@ -67,7 +68,7 @@ export class ServerCopiesService {
 
   // ---------------------------------------------------------------------------------------------- the dashboard
 
-  async overview(): Promise<AdminServerCopies> {
+  async overview(): Promise<Omit<AdminServerCopies, 'keys'>> {
     return this.whenInstalled('admin', async () => {
       const db = this.database.db;
       const server = await db
@@ -291,23 +292,24 @@ export class ServerCopiesService {
   // ---------------------------------------------------------------------------------------------- inside
 
   /** Runs `work` for the connected server. Without its token the answer is 404, as if there was nothing here. */
-  private asServer<T>(token: string | undefined, work: (trx: Transaction<Database>) => Promise<T>): Promise<T> {
+  asServer<T>(token: string | undefined, work: (trx: Transaction<Database>, server: Pick<ConnectedServer, 'name' | 'connected_at'>) => Promise<T>): Promise<T> {
     if (!token) throw notFound();
     return this.whenInstalled('server', () =>
       this.database.db.transaction().execute(async (trx) => {
         // Also the lock that change() takes.
-        const server = await trx.updateTable('app.copy_server').set({ last_seen_at: new Date() }).where('token_hash', '=', hashToken(token)).returning('id').executeTakeFirst();
+        const server = await trx.updateTable('app.copy_server').set({ last_seen_at: new Date() }).where('token_hash', '=', hashToken(token)).returning(['name', 'connected_at']).executeTakeFirst();
         if (!server) throw notFound();
-        return work(trx);
+        return work(trx, server);
       }),
     );
   }
 
-  private change<T>(caller: 'admin' | 'server', work: (trx: Transaction<Database>, server: Awaited<ReturnType<ServerCopiesService['lock']>>) => Promise<T>): Promise<T> {
+  /** Runs `work` while nobody else changes anything here. */
+  change<T>(caller: 'admin' | 'server', work: (trx: Transaction<Database>, server: ConnectedServer) => Promise<T>): Promise<T> {
     return this.whenInstalled(caller, () => this.database.db.transaction().execute(async (trx) => work(trx, await this.lock(trx))));
   }
 
-  private lock(trx: Transaction<Database>) {
+  private lock(trx: Transaction<Database>): Promise<ConnectedServer> {
     return trx.selectFrom('app.copy_server').selectAll().forUpdate().executeTakeFirstOrThrow();
   }
 

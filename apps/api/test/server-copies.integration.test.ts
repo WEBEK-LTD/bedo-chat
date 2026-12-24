@@ -1,7 +1,10 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { type AdminServerCopies, COPY_SERVER_HEADER, SERVER_COPY_RULES } from '@bedo/contracts';
+import { siteKeys } from '@bedo/config';
+import { type AdminServerCopies, COPY_SERVER_HEADER, SERVER_COPY_RULES, SERVER_KEYS_PURPOSE } from '@bedo/contracts';
+import { codeOfKey, newSealingKey } from '@bedo/server-crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { adminClient, createTestAdmin } from './admin-helpers.js';
+import { currentStep, hotp } from '../src/admin/totp.js';
+import { adminClient, createTestAdmin, type TestAdmin } from './admin-helpers.js';
 import { FakeMediaStorage, type IntegrationEnv, query, setupIntegrationEnv, startApp } from './integration-env.js';
 
 /** The numbers a finished copy is reported with. */
@@ -18,6 +21,7 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
   let app: NestFastifyApplication;
   const storage = new FakeMediaStorage();
   let owner: Awaited<ReturnType<typeof adminClient>>;
+  let ownerAccount: TestAdmin;
   let ownerId: string;
   let moderator: Awaited<ReturnType<typeof adminClient>>;
   let token = '';
@@ -53,6 +57,7 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
     ctx = await setupIntegrationEnv();
     app = await startApp(ctx.env, undefined, { storage });
     const admin = await createTestAdmin(ctx, app, 'super_admin');
+    ownerAccount = admin;
     ownerId = admin.id;
     owner = await adminClient(app, admin);
     moderator = await adminClient(app, await createTestAdmin(ctx, app, 'moderator'));
@@ -79,13 +84,15 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
     expect((await moderator.post('/v1/admin/server-copies')).status).toBe(403);
     expect((await moderator.post('/v1/admin/server-copies/connect')).status).toBe(403);
     expect((await moderator.del('/v1/admin/server-copies/connect')).status).toBe(403);
+    expect((await moderator.post('/v1/admin/server-copies/keys', { code: 'AAAA-AAAA-AAAA', totpCode: '000000' })).status).toBe(403);
+    expect((await moderator.del('/v1/admin/server-copies/keys')).status).toBe(403);
     expect((await app.inject({ method: 'GET', url: '/v1/admin/server-copies' })).statusCode).toBe(403);
   });
 
   it('shows what the live site holds before any server is connected, and asks for no copy', async () => {
     await query(ctx.ownerUrl, "insert into app.users (phone, name) values ('+201000000001', 'One'), ('+201000000002', 'Two')");
     const users = (await query<{ n: number }>(ctx.ownerUrl, 'select count(*)::int as n from app.users')).rows[0]!.n;
-    expect(await page()).toEqual({ server: null, live: { users, chats: 0, messages: 0, files: 2, fileBytes: 1024 }, current: null, newest: null, copies: [] });
+    expect(await page()).toEqual({ server: null, live: { users, chats: 0, messages: 0, files: 2, fileBytes: 1024 }, current: null, newest: null, copies: [], keys: null });
     expect((await owner.post('/v1/admin/server-copies')).status).toBe(409);
     expect((await query(ctx.ownerUrl, 'select 1 from app.server_copies')).rowCount).toBe(0);
   });
@@ -395,6 +402,120 @@ describe('copies on the owner’s server (real Postgres, runtime role)', () => {
     expect((await server('files', { files: [] })).status).toBe(400);
     expect((await server('files', { files: Array.from({ length: 101 }, () => file) })).status).toBe(400);
     expect((await server('files', { files: [{ bucket: '../chat-media', name: 'a/1' }] })).status).toBe(400);
+  });
+
+  describe("the site's keys for the server (D-76)", () => {
+    const ask = (publicKey: string, options: { token?: string | null } = {}) => server('keys', { publicKey }, options);
+    /** A code of the authenticator app that was not used yet. */
+    const newTotp = async () => {
+      await query(ctx.ownerUrl, 'update app.admin_accounts set totp_last_step = null where id = $1', [ownerId]);
+      return hotp(ownerAccount.secret, currentStep(Date.now()));
+    };
+    const allow = async (code: string, totpCode?: string) => owner.post('/v1/admin/server-copies/keys', { code, totpCode: totpCode ?? (await newTotp()) });
+    const stored = async () => (await query<{ value: string }>(ctx.ownerUrl, "select value from app.ephemeral where key = 'server-keys'")).rows[0]?.value;
+
+    beforeEach(async () => {
+      await query(ctx.ownerUrl, "delete from app.ephemeral where key = 'server-keys'");
+      await connect();
+    });
+
+    it('are asked for only by the connected server', async () => {
+      const { publicKey } = newSealingKey();
+      expect((await ask(publicKey, { token: null })).status).toBe(404);
+      expect((await ask(publicKey, { token: 'a'.repeat(43) })).status).toBe(404);
+      expect((await ask('not a key')).status).toBe(400);
+      expect(await stored()).toBeUndefined();
+      expect((await page()).keys).toBeNull();
+    });
+
+    it('go there after a yes, sealed for the one that asked, and nobody else can read them', async () => {
+      const reader = newSealingKey();
+      const first = await ask(reader.publicKey);
+      expect(first).toEqual({ status: 200, body: { state: 'waiting', expiresAt: expect.any(String) } });
+      expect((new Date(first.body.expiresAt).getTime() - Date.now()) / 60_000).toBeGreaterThan(14.5);
+      expect((await ask(reader.publicKey)).body).toEqual(first.body);
+      const code = codeOfKey(reader.publicKey);
+      expect((await page()).keys).toEqual({ state: 'waiting', code, askedAt: expect.any(String), expiresAt: first.body.expiresAt });
+
+      const answer = await allow(code);
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(answer.body.keys).toMatchObject({ state: 'sealed', code });
+      const secrets = [ctx.env.ACCESS_TOKEN_SECRET, ctx.env.OTP_HMAC_SECRET, ctx.env.ADMIN_TOTP_KEY, ctx.env.SETTINGS_ENCRYPTION_KEY];
+      for (const secret of secrets) {
+        expect(JSON.stringify(answer.body)).not.toContain(secret);
+        expect(await stored()).not.toContain(secret);
+      }
+
+      const sealed = await ask(reader.publicKey);
+      expect(sealed.body).toEqual({ state: 'sealed', keys: expect.any(String) });
+      const keys = JSON.parse(reader.open(sealed.body.keys, SERVER_KEYS_PURPOSE).toString('utf8')) as Record<string, string>;
+      expect(keys).toEqual(siteKeys(ctx.env));
+      expect(keys).toMatchObject({ ACCESS_TOKEN_SECRET: ctx.env.ACCESS_TOKEN_SECRET, SETTINGS_ENCRYPTION_KEY: ctx.env.SETTINGS_ENCRYPTION_KEY });
+      expect(keys).not.toHaveProperty('DATABASE_URL');
+      expect(() => newSealingKey().open(sealed.body.keys, SERVER_KEYS_PURPOSE)).toThrow();
+      expect((await page()).keys).toMatchObject({ state: 'taken', code });
+      // When the answer was lost on the way.
+      expect((await ask(reader.publicKey)).body).toEqual(sealed.body);
+
+      const written = await query<{ action: string; metadata: object }>(ctx.ownerUrl, "select action, metadata from app.audit_log where action like 'server_keys.%' order by id desc limit 2");
+      expect(written.rows).toEqual([
+        { action: 'server_keys.allowed', metadata: { server: 'host.example.test', code } },
+        { action: 'server_keys.asked', metadata: { server: 'host.example.test', code } },
+      ]);
+      expect((await query(ctx.ownerUrl, "select 1 from audit.security_events where event = 'server_keys_allowed' and subject_id = $1", [ownerId])).rowCount).toBe(1);
+      const minutes = await query<{ left: number }>(ctx.ownerUrl, "select extract(epoch from expires_at - now())::float8 / 60 as left from app.ephemeral where key = 'server-keys'");
+      expect(minutes.rows[0]!.left).toBeLessThanOrEqual(5);
+    });
+
+    it('do not go without the code of the window and a new code of the authenticator app', async () => {
+      const { publicKey } = newSealingKey();
+      expect((await allow(codeOfKey(publicKey))).status).toBe(409);
+      await ask(publicKey);
+      const totp = await newTotp();
+      expect((await allow(codeOfKey(newSealingKey().publicKey), totp)).status).toBe(409);
+      const wrong = await allow(codeOfKey(publicKey), totp === '000000' ? '000001' : '000000');
+      expect(wrong).toMatchObject({ status: 400, body: { error: { code: 'TOTP_INVALID' } } });
+      expect((await ask(publicKey)).body.state).toBe('waiting');
+      const failed = await query(ctx.ownerUrl, "select 1 from audit.security_events where event = 'admin_totp_failed' and details->>'context' = 'server_keys'");
+      expect(failed.rowCount).toBe(1);
+      // The code was not used up by a wrong try, and is by a right one.
+      expect((await allow(codeOfKey(publicKey), totp)).status).toBe(200);
+      const other = newSealingKey();
+      await ask(other.publicKey);
+      expect((await allow(codeOfKey(other.publicKey), totp)).body.error.code).toBe('TOTP_INVALID');
+      for (let tries = 5; tries < 10; tries += 1) await allow(codeOfKey(other.publicKey), '000000');
+      expect((await allow(codeOfKey(other.publicKey))).status).toBe(429);
+      expect((await ask(other.publicKey)).body.state).toBe('waiting');
+    });
+
+    it('do not go after a no, also when it comes after the yes', async () => {
+      const one = newSealingKey();
+      await ask(one.publicKey);
+      expect((await owner.del('/v1/admin/server-copies/keys')).body.keys).toMatchObject({ state: 'refused' });
+      expect((await ask(one.publicKey)).body).toEqual({ state: 'refused' });
+      expect((await allow(codeOfKey(one.publicKey))).status).toBe(409);
+
+      const two = newSealingKey();
+      expect((await ask(two.publicKey)).body.state).toBe('waiting');
+      expect((await allow(codeOfKey(two.publicKey))).status).toBe(200);
+      expect((await owner.del('/v1/admin/server-copies/keys')).body.keys).toMatchObject({ state: 'refused' });
+      expect((await ask(two.publicKey)).body).toEqual({ state: 'refused' });
+      expect(await stored()).not.toContain('"keys"');
+    });
+
+    it('are gone when their time is over, or another server is connected', async () => {
+      const reader = newSealingKey();
+      await ask(reader.publicKey);
+      await allow(codeOfKey(reader.publicKey));
+      await query(ctx.ownerUrl, "update app.ephemeral set expires_at = now() - interval '1 second' where key = 'server-keys'");
+      expect((await page()).keys).toBeNull();
+      expect((await ask(reader.publicKey)).body.state).toBe('waiting');
+      await query(ctx.ownerUrl, 'delete from app.rate_counters');
+      expect((await allow(codeOfKey(reader.publicKey))).status).toBe(200);
+      await connect('another.example.test');
+      expect((await page()).keys).toBeNull();
+      expect((await ask(reader.publicKey)).body.state).toBe('waiting');
+    });
   });
 });
 

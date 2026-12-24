@@ -2,11 +2,14 @@ import { Body, Controller, Delete, Get, Headers, HttpCode, Inject, Post, Req, Us
 import {
   adminServerCopiesSchema,
   adminServerCopyCodeSchema,
+  adminServerKeysBodySchema,
   COPY_SERVER_HEADER,
   copyServerConnectBodySchema,
   copyServerConnectResponseSchema,
   copyServerFilesBodySchema,
   copyServerFilesResponseSchema,
+  copyServerKeysBodySchema,
+  copyServerKeysResponseSchema,
   copyServerNextResponseSchema,
   copyServerReportBodySchema,
   okResponseSchema,
@@ -19,18 +22,22 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { AdminAuthGuard, AdminRoles, CurrentAdmin } from './admin-auth.guard.js';
 import type { AdminContext } from './admin-auth.service.js';
 import { ServerCopiesService } from './server-copies.service.js';
+import { ServerKeysService } from './server-keys.service.js';
 
 /** D-72: the page "Server copies" of the Admin Dashboard (Super Admin only). */
 @Controller('v1/admin/server-copies')
 @UseGuards(AdminAuthGuard)
 @AdminRoles('super_admin')
 export class AdminServerCopiesController {
-  constructor(@Inject(ServerCopiesService) private readonly copies: ServerCopiesService) {}
+  constructor(
+    @Inject(ServerCopiesService) private readonly copies: ServerCopiesService,
+    @Inject(ServerKeysService) private readonly keys: ServerKeysService,
+  ) {}
 
   @Get()
   @ResponseSchema(adminServerCopiesSchema)
-  overview() {
-    return this.copies.overview();
+  async overview() {
+    return { ...(await this.copies.overview()), keys: await this.keys.question() };
   }
 
   @Post()
@@ -38,7 +45,7 @@ export class AdminServerCopiesController {
   @ResponseSchema(adminServerCopiesSchema)
   async copyNow(@CurrentAdmin() admin: AdminContext, @Req() request: FastifyRequest) {
     await this.copies.request(admin, requestInfo(request));
-    return this.copies.overview();
+    return this.overview();
   }
 
   @Post('connect')
@@ -52,17 +59,36 @@ export class AdminServerCopiesController {
   @ResponseSchema(adminServerCopiesSchema)
   async disconnect(@CurrentAdmin() admin: AdminContext, @Req() request: FastifyRequest) {
     await this.copies.disconnect(admin, requestInfo(request));
-    return this.copies.overview();
+    return this.overview();
+  }
+
+  /** D-76: the connected server gets the site's keys. */
+  @Post('keys')
+  @HttpCode(200)
+  @ResponseSchema(adminServerCopiesSchema)
+  async allowKeys(@CurrentAdmin() admin: AdminContext, @Body(new ZodValidationPipe(adminServerKeysBodySchema)) body: z.infer<typeof adminServerKeysBodySchema>, @Req() request: FastifyRequest) {
+    await this.keys.allow(admin, body, requestInfo(request));
+    return this.overview();
+  }
+
+  @Delete('keys')
+  @ResponseSchema(adminServerCopiesSchema)
+  async refuseKeys(@CurrentAdmin() admin: AdminContext, @Req() request: FastifyRequest) {
+    await this.keys.refuse(admin, requestInfo(request));
+    return this.overview();
   }
 }
 
 /**
- * D-72: what the owner's server calls (deploy/server/bedo-copy). Without the token of the connected server, or for
+ * D-72: what the owner's server calls (deploy/server: bedo-copy, bedo-live). Without the token of the connected server, or for
  * `connect` a code that is open right now, the answer is 404, as if the routes did not exist.
  */
 @Controller('v1/internal/copies')
 export class CopyServerController {
-  constructor(@Inject(ServerCopiesService) private readonly copies: ServerCopiesService) {}
+  constructor(
+    @Inject(ServerCopiesService) private readonly copies: ServerCopiesService,
+    @Inject(ServerKeysService) private readonly keys: ServerKeysService,
+  ) {}
 
   @Post('connect')
   @HttpCode(200)
@@ -91,5 +117,12 @@ export class CopyServerController {
   @ResponseSchema(copyServerFilesResponseSchema)
   files(@Headers(COPY_SERVER_HEADER) token: string | undefined, @Body(new ZodValidationPipe(copyServerFilesBodySchema)) body: z.infer<typeof copyServerFilesBodySchema>) {
     return this.copies.files(token, body.files);
+  }
+
+  @Post('keys')
+  @HttpCode(200)
+  @ResponseSchema(copyServerKeysResponseSchema)
+  askForKeys(@Headers(COPY_SERVER_HEADER) token: string | undefined, @Body(new ZodValidationPipe(copyServerKeysBodySchema)) body: z.infer<typeof copyServerKeysBodySchema>, @Req() request: FastifyRequest) {
+    return this.keys.ask(token, body.publicKey, requestInfo(request));
   }
 }

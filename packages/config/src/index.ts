@@ -257,6 +257,21 @@ export const apiEnvSchema = z
   });
 export type ApiEnv = z.infer<typeof apiEnvSchema>;
 
+/** What belongs to the place where the API runs, and not to the site: another place has its own. */
+const PLACE_ENV_NAMES: ReadonlySet<string> = new Set<keyof ApiEnv>([
+  'NODE_ENV',
+  'LOG_LEVEL',
+  'DATABASE_URL',
+  'DATABASE_POOL_MAX',
+  'DATABASE_STATEMENT_TIMEOUT_MS',
+  'HEALTH_CHECK_TIMEOUT_MS',
+]);
+
+/** D-76: the site's own keys and addresses, by name, as texts from which another place reads the same. */
+export function siteKeys(env: ApiEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).flatMap(([name, value]) => (value === undefined || PLACE_ENV_NAMES.has(name) ? [] : [[name, String(value)]])));
+}
+
 export const migrationEnvSchema = z.object({
   DATABASE_URL: postgresUrl,
 });

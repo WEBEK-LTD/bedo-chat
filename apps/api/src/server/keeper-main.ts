@@ -1,13 +1,12 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdir, readFile, rename } from 'node:fs/promises';
-import http from 'node:http';
-import https from 'node:https';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { SiteDatabase } from '@bedo/db';
 import type pg from 'pg';
 import { Keeper, siteSaysIn } from './keeper.js';
+import { askSite } from './site.js';
 
 /**
  * D-76: keeper.ts as a program of the owner's server (deploy/server/live). It works as the user of the copies, who may
@@ -40,31 +39,7 @@ function database(name: string, address: string, { pass, ca, refused }: { pass?:
   return new SiteDatabase(name, config, refused);
 }
 
-const SITE_LIMIT_MS = 20_000;
 const say = (line: string) => void process.stdout.write(`${line}\n`);
-
-/** Asks the site as anybody does: by its name, and then straight at its address, for a server that takes the name for one of its own websites. */
-async function siteAnswer(site: URL, address: string | undefined, question: string): Promise<{ status: number; body: string } | null> {
-  for (const place of address ? [undefined, address] : [undefined]) {
-    const answer = await new Promise<{ status: number; body: string } | null>((resolve) => {
-      const request = (site.protocol === 'https:' ? https : http).request(
-        { host: place ?? site.hostname, port: site.port || undefined, servername: site.hostname, path: question, headers: { host: site.host, 'user-agent': 'bedo-live' }, timeout: SITE_LIMIT_MS },
-        (response) => {
-          const chunks: Buffer[] = [];
-          response.on('data', (chunk: Buffer) => chunks.push(chunk));
-          response.on('end', () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
-          response.on('error', () => resolve(null));
-        },
-      );
-      const limit = setTimeout(() => request.destroy(new Error('too long')), SITE_LIMIT_MS);
-      request.on('close', () => clearTimeout(limit));
-      request.on('error', () => resolve(null));
-      request.end();
-    });
-    if (answer && (answer.status === 200 || answer.body.startsWith('{'))) return answer;
-  }
-  return null;
-}
 
 async function main(): Promise<void> {
   const what = process.argv[2];
@@ -72,7 +47,7 @@ async function main(): Promise<void> {
   const site = new URL(wanted('BEDO_SITE'));
   const kept = wanted('BEDO_KEPT');
   const ownAddress = wanted('BEDO_OWN');
-  const ask = (question: string) => siteAnswer(site, process.env.BEDO_SITE_ADDRESS, question);
+  const ask = (question: string) => askSite(site, process.env.BEDO_SITE_ADDRESS, { path: question });
   // The copies (bedo-copy) sign in there with the same key, and wait after a refusal too: the file is theirs.
   const old = database('the old database', wanted('BEDO_OLD'), { pass: process.env.BEDO_OLD_PASS, ca: process.env.BEDO_OLD_CA, refused: process.env.BEDO_REFUSED });
   const own = database("this server's database", ownAddress);

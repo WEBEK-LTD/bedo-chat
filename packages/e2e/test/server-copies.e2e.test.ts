@@ -1,4 +1,5 @@
-import { COPY_SERVER_HEADER } from '@bedo/contracts';
+import { COPY_SERVER_HEADER, SERVER_KEYS_PURPOSE } from '@bedo/contracts';
+import { codeOfKey, newSealingKey } from '@bedo/server-crypto';
 import { type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADMIN_PASSWORD, ADMIN_URL, API_URL, createAdmin, launchBrowser, query, type Stack, startStack, totpNow } from './stack.js';
@@ -32,6 +33,7 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
   const contexts: BrowserContext[] = [];
   const violations: string[] = [];
   let admin: Page;
+  let ownerSecret: Buffer;
   let token = '';
 
   async function signIn(phone: string, secret: Buffer, options: Parameters<Browser['newContext']>[0] = {}) {
@@ -83,8 +85,8 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
   beforeAll(async () => {
     stack = await startStack();
     browser = await launchBrowser();
-    const secret = await createAdmin(stack, OWNER, 'Head Office', 'super_admin');
-    admin = await signIn(OWNER, secret, { permissions: ['clipboard-read', 'clipboard-write'] });
+    ownerSecret = await createAdmin(stack, OWNER, 'Head Office', 'super_admin');
+    admin = await signIn(OWNER, ownerSecret, { permissions: ['clipboard-read', 'clipboard-write'] });
     await query(stack.ownerUrl, "insert into app.users (phone, name) select '+2010000182' || lpad(n::text, 2, '0'), 'Student ' || n from generate_series(1, 12) n");
     await query(
       stack.ownerUrl,
@@ -260,6 +262,74 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
     await admin.getByText('Every table on new.example.test is the same').waitFor();
     expect(await row('Accounts')).toBe('13 | 13 | 0');
     expect(await elsewhere().count()).toBe(all - 1);
+  });
+
+  const keysSection = () => admin.locator('section').filter({ has: admin.locator('#keys-title') });
+  const keysTitle = (text: string) => admin.locator('#keys-title').getByText(text, { exact: true }).waitFor();
+
+  it("D-76: gives the server the site's keys after a yes with the authenticator app", async () => {
+    const reader = newSealingKey();
+    const ask = () => server('keys', { publicKey: reader.publicKey });
+    expect(await ask()).toMatchObject({ state: 'waiting' });
+    await reopen();
+    await keysTitle("new.example.test asks for the site's keys");
+    expect(await admin.getByTestId('keys-code').innerText()).toBe(codeOfKey(reader.publicKey));
+    const send = keysSection().getByRole('button', { name: 'Send the keys' });
+    expect(await send.isDisabled()).toBe(true);
+    await shot(admin, '76-keys-1-question');
+
+    const answer = async (code: string) => {
+      await query(stack.ownerUrl, 'update app.admin_accounts set totp_last_step = null');
+      await keysSection().getByLabel('Authenticator code').fill(code);
+      await send.click();
+    };
+    const right = totpNow(ownerSecret);
+    await answer(right === '000000' ? '000001' : '000000');
+    await admin.getByText('The authenticator code is incorrect.').waitFor();
+    expect(await ask()).toMatchObject({ state: 'waiting' });
+
+    await answer(totpNow(ownerSecret));
+    await keysTitle('The keys are on their way to new.example.test');
+    const sealed = await ask();
+    const keys = JSON.parse(reader.open(String(sealed.keys), SERVER_KEYS_PURPOSE).toString('utf8')) as Record<string, string>;
+    expect(Object.keys(keys)).toEqual(expect.arrayContaining(['ACCESS_TOKEN_SECRET', 'OTP_HMAC_SECRET', 'ADMIN_TOTP_KEY', 'SETTINGS_ENCRYPTION_KEY']));
+    // The page notices by itself that they were fetched.
+    await keysTitle("new.example.test has the site's keys");
+    await shot(admin, '76-keys-2-taken');
+    expect(await admin.content()).not.toContain(keys.ACCESS_TOKEN_SECRET!);
+  });
+
+  it('D-76: sends nothing after a no, nor to a server that asks with another code by now', async () => {
+    const [one, two] = [newSealingKey(), newSealingKey()];
+    await server('keys', { publicKey: one.publicKey });
+    await reopen();
+    await keysTitle("new.example.test asks for the site's keys");
+    // Another question took its place, and the page still shows the one before.
+    await admin.route(PAGE_DATA, () => {});
+    await server('keys', { publicKey: two.publicKey });
+    await query(stack.ownerUrl, 'update app.admin_accounts set totp_last_step = null');
+    await keysSection().getByLabel('Authenticator code').fill(totpNow(ownerSecret));
+    await keysSection().getByRole('button', { name: 'Send the keys' }).click();
+    await admin.getByText('The server does not ask with this code any more. Compare the code again.').waitFor();
+    await admin.unrouteAll({ behavior: 'ignoreErrors' });
+    await reopen();
+    await admin.getByTestId('keys-code').getByText(codeOfKey(two.publicKey)).waitFor();
+    expect(await server('keys', { publicKey: two.publicKey })).toMatchObject({ state: 'waiting' });
+
+    const context = admin.context();
+    const phone = await context.newPage();
+    await phone.setViewportSize({ width: 360, height: 780 });
+    await phone.goto(ADMIN_URL);
+    await phone.getByRole('button', { name: 'Menu' }).click();
+    await open(phone);
+    await phone.getByTestId('keys-code').waitFor();
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await shot(phone, '76-keys-3-phone');
+    await phone.close();
+
+    await keysSection().getByRole('button', { name: 'Refuse' }).click();
+    await keysTitle('The server did not get the keys');
+    expect(await server('keys', { publicKey: two.publicKey })).toEqual({ state: 'refused' });
   });
 
   it('says when the server does not call any more', async () => {

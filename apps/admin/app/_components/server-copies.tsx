@@ -1,7 +1,9 @@
 'use client';
 
 import {
+  adminAllowServerKeys,
   adminDisconnectCopyServer,
+  adminRefuseServerKeys,
   adminRequestServerCopy,
   adminServerCopies,
   type AdminServerCopies,
@@ -10,15 +12,16 @@ import {
 } from '@bedo/api-client';
 import { SERVER_COPY_RULES, SERVER_COPY_STEPS, type ServerCopyStep } from '@bedo/contracts';
 import { Icon, type IconName } from '@bedo/ui';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage, formatDateTime } from '../_lib/api';
 import { connectLine } from '../_lib/connect-line';
 import { SectionTitle, useLoader } from './console-ui';
-import { Button, FormError, Notice } from './ui';
+import { Button, FormError, Notice, TextField } from './ui';
 
 type Copy = NonNullable<AdminServerCopies['newest']>;
 type EndedCopy = AdminServerCopies['copies'][number];
 type Server = NonNullable<AdminServerCopies['server']>;
+type KeysQuestion = NonNullable<AdminServerCopies['keys']>;
 
 /** An answer that takes longer than this is not waited for any more. */
 const GIVE_UP_MS = 20_000;
@@ -35,6 +38,13 @@ const megabytes = (bytes: number) => `${(bytes / 1_048_576).toLocaleString(undef
 const plural = (value: number, one: string, many: string) => `${value.toLocaleString()} ${value === 1 ? one : many}`;
 const took = (seconds: number) => (seconds < 120 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`);
 const isOpen = (copy: Copy | null) => copy?.state === 'waiting' || copy?.state === 'running';
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { timeStyle: 'short' });
+
+/** What went wrong when the keys were to be sent. */
+function keysError(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'CONFLICT') return 'The server does not ask with this code any more. Compare the code again.';
+  return errorMessage(error);
+}
 
 /** What went wrong when a copy was asked for. */
 function requestError(error: unknown): string {
@@ -247,7 +257,7 @@ function ConnectLine({ code }: { code: AdminServerCopyCode }) {
     <Notice>
       <p>
         Run this line on the server as root (in WHM: Terminal). It brings the server&apos;s programs up to date and connects it. It works once, until{' '}
-        {new Date(code.expiresAt).toLocaleTimeString(undefined, { timeStyle: 'short' })}.
+        {timeOf(code.expiresAt)}.
       </p>
       <div className="mt-3 flex flex-col items-start gap-3">
         <code className="min-w-0 break-all rounded-sm border border-line bg-surface px-3 py-2.5 font-mono text-xs text-ink" data-testid="connect-line">
@@ -348,6 +358,67 @@ function Connection({
 }
 
 /**
+ * D-76: the server asks for the site's keys, and somebody waits in front of it. Both show the same code, so that nobody
+ * says yes to another one; the authenticator code makes sure that it is the Super Admin who says it.
+ */
+function Keys({ server, question, busy, onAllow, onRefuse }: { server: Server; question: KeysQuestion; busy: boolean; onAllow: (totpCode: string) => void; onRefuse: () => void }) {
+  const [totpCode, setTotpCode] = useState('');
+  function send(event: FormEvent) {
+    event.preventDefault();
+    onAllow(totpCode);
+    setTotpCode('');
+  }
+  const titles: Record<KeysQuestion['state'], string> = {
+    waiting: `${server.name} asks for the site's keys`,
+    sealed: `The keys are on their way to ${server.name}`,
+    taken: `${server.name} has the site's keys`,
+    refused: 'The server did not get the keys',
+  };
+  return (
+    <section aria-labelledby="keys-title" className="flex flex-col gap-3 rounded-md border border-accent/25 bg-accent-soft/70 p-4 text-sm shadow-sm">
+      <div className="flex items-center gap-3" aria-live="polite">
+        <Icon name="key" size={26} className="shrink-0 text-accent" />
+        <h2 id="keys-title" className="min-w-0 break-words text-lg font-semibold">
+          {titles[question.state]}
+        </h2>
+      </div>
+      {question.state === 'waiting' ? (
+        <form className="flex flex-col items-start gap-4" onSubmit={send} noValidate>
+          <p>
+            With them the site can run on this server: they open what is encrypted in the database and send the sign-in codes and notifications. Whoever has them can do everything that the
+            site does, so send them only if <strong>you have just started this on the server yourself</strong> and its window shows this code too:
+          </p>
+          <p className="rounded-sm border border-line bg-surface px-3 py-2.5 font-mono text-lg font-semibold tracking-wide" data-testid="keys-code">
+            {question.code}
+          </p>
+          <TextField
+            id="keys-totp"
+            label="Authenticator code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={totpCode}
+            onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" busy={busy} disabled={totpCode.length !== 6}>
+              Send the keys
+            </Button>
+            <Button variant="secondary" disabled={busy} onClick={onRefuse}>
+              Refuse
+            </Button>
+          </div>
+          <p className="text-ink-secondary">They are encrypted for this server alone, so nobody can read them on the way. The question waits until {timeOf(question.expiresAt)}.</p>
+        </form>
+      ) : null}
+      {question.state === 'sealed' ? <p>The server fetches them within a few seconds.</p> : null}
+      {question.state === 'taken' ? <p>It goes on by itself in the window on the server.</p> : null}
+      {question.state === 'refused' ? <p>Nothing was sent. If you want to send them after all, start it on the server again.</p> : null}
+    </section>
+  );
+}
+
+/**
  * D-72: complete copies of the database, photos and files on the owner's own server: a button that asks for one, how it
  * goes, and the numbers of the live site and of the newest copy side by side. The live site is only ever read.
  */
@@ -376,7 +447,7 @@ export function ServerCopies({ onSessionError }: { onSessionError: (error: unkno
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const waiting = code !== null || isOpen(data?.current ?? null);
+  const waiting = code !== null || isOpen(data?.current ?? null) || data?.keys?.state === 'waiting' || data?.keys?.state === 'sealed';
   // Every few seconds while something is on its way, else twice a minute; not while the page is in the background. Asking
   // again drops the answer that is on its way, so on a slow connection that one is waited for.
   useEffect(() => {
@@ -435,6 +506,25 @@ export function ServerCopies({ onSessionError }: { onSessionError: (error: unkno
       {data === null && !error ? <p className="text-sm text-ink-secondary">Loading…</p> : null}
       {data ? (
         <>
+          {data.server && data.keys ? (
+            <Keys
+              key={data.keys.code}
+              server={data.server}
+              question={data.keys}
+              busy={busy}
+              onAllow={(totpCode) =>
+                void act(async () => {
+                  try {
+                    show(await adminAllowServerKeys({ code: data.keys!.code, totpCode }));
+                  } catch (caught) {
+                    reload();
+                    throw caught;
+                  }
+                }, keysError)
+              }
+              onRefuse={() => void act(async () => show(await adminRefuseServerKeys()))}
+            />
+          ) : null}
           {data.server ? <State data={data} server={data.server} /> : null}
           {data.server || data.newest ? <Comparison data={data} /> : null}
           {data.server || data.copies.length > 0 ? <LastCopies copies={data.copies} /> : null}

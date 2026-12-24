@@ -8,6 +8,7 @@ import {
   migrationEnvSchema,
   NON_SECRET_SERVER_ENV_NAMES,
   SERVER_ONLY_ENV_NAMES,
+  siteKeys,
   supabaseKeySignedWith,
 } from './index.js';
 
@@ -216,5 +217,40 @@ describe('server variable classification', () => {
       expect(secret.has(key) || nonSecret.has(key), `${key} is not classified`).toBe(true);
       expect(secret.has(key) && nonSecret.has(key), `${key} is classified twice`).toBe(false);
     }
+  });
+});
+
+describe("the site's keys for another place (D-76)", () => {
+  const APNS_KEY = '-----BEGIN PRIVATE KEY-----\nfake line one\nfake line two\n-----END PRIVATE KEY-----';
+  const here = loadEnv(apiEnvSchema, {
+    ...validApiEnv,
+    NODE_ENV: 'production',
+    LOG_LEVEL: 'warn',
+    DATABASE_POOL_MAX: '2',
+    APNS_KEY: ` ${APNS_KEY}\n`,
+    APNS_KEY_ID: 'KEY',
+    APNS_TEAM_ID: 'TEAM',
+    FCM_SERVICE_ACCOUNT: '{"private_key":"fake \\n مفتاح"}',
+    SUPABASE_URL: 'https://ref.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_fake',
+    SUPABASE_ANON_KEY: '',
+  });
+
+  it('are the same there, and what belongs to a place stays', () => {
+    const keys = siteKeys(here);
+    expect(keys.APNS_KEY).toBe(APNS_KEY);
+    expect(Object.keys(keys).filter((name) => /DATABASE|NODE_ENV|LOG_LEVEL|HEALTH/.test(name))).toEqual([]);
+    // Names without a value are not among them.
+    expect(Object.keys(keys)).not.toContain('SUPABASE_ANON_KEY');
+    const place = { NODE_ENV: 'production', LOG_LEVEL: 'info', DATABASE_URL: 'postgresql://bedo_api@%2Frun%2Fdb/bedo', DATABASE_POOL_MAX: '20' };
+    const there = loadEnv(apiEnvSchema, { ...JSON.parse(JSON.stringify(keys)), ...place });
+    expect(there).toEqual({ ...here, ...place, DATABASE_POOL_MAX: 20 });
+  });
+
+  it('are all there are: a new variable belongs either to the place or to the site', () => {
+    const all = loadEnv(apiEnvSchema, validApiEnv);
+    const everyName = Object.fromEntries(Object.keys(apiEnvSchema.shape).map((name) => [name, 'x']));
+    const place = Object.keys(apiEnvSchema.shape).filter((name) => !(name in siteKeys({ ...all, ...everyName } as typeof all)));
+    expect(place.toSorted()).toEqual(['DATABASE_POOL_MAX', 'DATABASE_STATEMENT_TIMEOUT_MS', 'DATABASE_URL', 'HEALTH_CHECK_TIMEOUT_MS', 'LOG_LEVEL', 'NODE_ENV']);
   });
 });

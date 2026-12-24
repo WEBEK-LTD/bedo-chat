@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { copyFile, mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,11 +32,15 @@ export interface SitePair {
   drop(): Promise<void>;
 }
 
-/** The site's updates without the newest ones, in a folder of its own. */
+const folders: string[] = [];
+
+/** The site's updates without the newest ones, in a folder that goes away with the pair (SitePair.drop). */
 export async function updatesWithout(newest: number): Promise<string> {
   const all = defaultMigrationsDir();
   const folder = await mkdtemp(path.join(tmpdir(), 'bedo-updates-'));
-  for (const name of (await readdir(all)).toSorted().slice(0, -newest)) await copyFile(path.join(all, name), path.join(folder, name));
+  folders.push(folder);
+  const names = (await readdir(all)).toSorted();
+  for (const name of names.slice(0, names.length - newest)) await copyFile(path.join(all, name), path.join(folder, name));
   return folder;
 }
 
@@ -83,6 +87,7 @@ export async function createSitePair(updates: { old?: string; own?: string } = {
       await admin.connect();
       for (const role of roles) await admin.query(`drop role if exists ${role}`);
       await admin.end();
+      for (const folder of folders.splice(0)) await rm(folder, { recursive: true });
     },
   };
 }

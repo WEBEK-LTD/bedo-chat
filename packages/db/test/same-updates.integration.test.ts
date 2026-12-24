@@ -1,5 +1,4 @@
-import { cp, mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeEqual, sameUpdates, StructureError } from '../src/equal.js';
@@ -35,8 +34,7 @@ describe.runIf(enabled)('updates of the site go to the closed database (real Pos
 
   it('runs none of them when one is missing here, or is another one', async () => {
     await expect(bring(pair.old, pair.own, await updatesWithout(1))).rejects.toThrow(/only in the first: update \d{14}_\w+, which this server does not know yet/);
-    const changed = await mkdtemp(path.join(tmpdir(), 'bedo-updates-'));
-    await cp(pair.migrations, changed, { recursive: true });
+    const changed = await updatesWithout(0);
     await writeFile(path.join(changed, '20261021120000_store_review_account.sql'), 'select 1;');
     await expect(bring(pair.old, pair.own, changed)).rejects.toThrow('update 20261021120000_store_review_account is not the one that this server knows');
     await expect(bring(pair.old, pair.own, changed)).rejects.toBeInstanceOf(StructureError);
@@ -56,8 +54,7 @@ describe.runIf(enabled)('updates of the site go to the closed database (real Pos
   });
 
   it('stops at one that fails, and leaves nothing of it', async () => {
-    const more = await mkdtemp(path.join(tmpdir(), 'bedo-updates-'));
-    await cp(pair.migrations, more, { recursive: true });
+    const more = await updatesWithout(0);
     await writeFile(path.join(more, '20990101000000_one.sql'), 'create table app.one (id int primary key);');
     // It works only where these people are.
     await writeFile(path.join(more, '20990101000001_two.sql'), "create table app.two (id int primary key); select 1 / count(*) from app.users where phone = '+61400000001';");
@@ -75,8 +72,7 @@ describe.runIf(enabled)('updates of the site go to the closed database (real Pos
 
   it('runs nothing in a database that is open', async () => {
     await pair.old.owner.query("delete from app_meta.schema_migrations where version = '20990101000002'");
-    const more = await mkdtemp(path.join(tmpdir(), 'bedo-updates-'));
-    await cp(pair.migrations, more, { recursive: true });
+    const more = await updatesWithout(0);
     for (const [name, sql] of [
       ['20990101000000_one.sql', 'create table app.one (id int primary key);'],
       ['20990101000001_two.sql', "create table app.two (id int primary key); select 1 / count(*) from app.users where phone = '+61400000001';"],

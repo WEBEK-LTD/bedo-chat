@@ -18,10 +18,11 @@ import { OtpRecoveryService } from './otp-recovery.service.js';
 import { OtpSettingsService } from './otp-settings.service.js';
 import { AdminServerCopiesController, CopyServerController } from './server-copies.controller.js';
 import { ServerCopiesService } from './server-copies.service.js';
+import { ServerKeysService } from './server-keys.service.js';
 
 @Module({
   imports: [AuthModule, MediaModule, MessagingModule],
   controllers: [AdminAuthController, AdminBootstrapController, AdminOtpRecoveryController, AdminController, AdminMediaController, AdminUsersController, AdminConsoleController, AdminChatsController, AdminServerCopiesController, CopyServerController],
-  providers: [AdminAuthService, AdminBootstrapService, OtpRecoveryService, OtpSettingsService, AdminOperationsService, AdminPasswordService, AdminAuthGuard, UserPermissionsService, AdminConsoleService, AdminChatsService, ServerCopiesService],
+  providers: [AdminAuthService, AdminBootstrapService, OtpRecoveryService, OtpSettingsService, AdminOperationsService, AdminPasswordService, AdminAuthGuard, UserPermissionsService, AdminConsoleService, AdminChatsService, ServerCopiesService, ServerKeysService],
 })
 export class AdminModule {}

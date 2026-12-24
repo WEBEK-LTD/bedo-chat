@@ -9519,6 +9519,38 @@
                 "onServer"
               ]
             }
+          },
+          "keys": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "waiting",
+                  "sealed",
+                  "taken",
+                  "refused"
+                ]
+              },
+              "code": {
+                "type": "string"
+              },
+              "askedAt": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "code",
+              "askedAt",
+              "expiresAt"
+            ]
           }
         },
         "required": [
@@ -9526,7 +9558,8 @@
           "live",
           "current",
           "newest",
-          "copies"
+          "copies",
+          "keys"
         ]
       },
       "AdminServerCopyCode": {
@@ -9542,6 +9575,24 @@
         "required": [
           "code",
           "expiresAt"
+        ]
+      },
+      "AdminServerKeysBody": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "totpCode": {
+            "type": "string",
+            "pattern": "^\\d{6}$"
+          }
+        },
+        "required": [
+          "code",
+          "totpCode"
         ]
       },
       "CopyServerConnectBody": {
@@ -9777,6 +9828,72 @@
         },
         "required": [
           "links"
+        ]
+      },
+      "CopyServerKeysBody": {
+        "type": "object",
+        "properties": {
+          "publicKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          }
+        },
+        "required": [
+          "publicKey"
+        ]
+      },
+      "CopyServerKeysResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "waiting"
+                ]
+              },
+              "expiresAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "expiresAt"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "refused"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "sealed"
+                ]
+              },
+              "keys": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "keys"
+            ]
+          }
         ]
       },
       "AdminSpeedCheck": {
@@ -21147,6 +21264,108 @@
         }
       }
     },
+    "/v1/admin/server-copies/keys": {
+      "post": {
+        "operationId": "adminAllowServerKeys",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "The connected server gets the site's keys, sealed; needs a new authenticator code (D-76, Super Admin)",
+        "security": [
+          {
+            "adminSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminServerKeysBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminServerCopies"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Rejected request (see error.code).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Unexpected error or a dependency is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "adminRefuseServerKeys",
+        "tags": [
+          "Admin"
+        ],
+        "summary": "The server does not get the site's keys (D-76, Super Admin)",
+        "security": [
+          {
+            "adminSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminServerCopies"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Rejected request (see error.code).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Unexpected error or a dependency is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/internal/copies/connect": {
       "post": {
         "operationId": "copyServerConnect",
@@ -21329,6 +21548,62 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CopyServerFilesResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Rejected request (see error.code).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Unexpected error or a dependency is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/internal/copies/keys": {
+      "post": {
+        "operationId": "copyServerKeys",
+        "tags": [
+          "Copies"
+        ],
+        "summary": "The server asks for the site's keys, again and again until a Super Admin has answered (D-76)",
+        "security": [
+          {
+            "copyServerHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyServerKeysBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyServerKeysResponse"
                 }
               }
             }
