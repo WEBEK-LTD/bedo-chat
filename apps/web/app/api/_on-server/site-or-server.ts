@@ -1,6 +1,8 @@
 import { type ApiRequestOptions, handleApiRequest } from '@bedo/api/serverless';
 import { again, bodyOf, HANDED_BACK_HEADER, passOn, SERVER_PATH, tooLarge } from '../../../front.mjs';
 
+/** Where Netlify says which address a visitor comes from. */
+const VISITOR_ADDRESS = 'x-nf-client-connection-ip';
 /** After an answer of the open server, requests go straight to it for this long. */
 const SERVER_MS = 60_000;
 
@@ -27,7 +29,7 @@ export async function answerHereOrThere(request: Request, options: ApiRequestOpt
   const toServer = async (asked: Request) => {
     const body = await bodyOf(asked);
     if (body === null) return { response: tooLarge(), body: undefined };
-    const { state, response } = await passOn(asked, body, { ...way, address: asked.headers.get('x-nf-client-connection-ip') });
+    const { state, response } = await passOn(asked, body, { ...way, address: asked.headers.get(VISITOR_ADDRESS) });
     serverUntil = state === 'open' ? Date.now() + SERVER_MS : 0;
     return { response: state === 'open' || state === 'moving' ? response : null, body };
   };
@@ -44,24 +46,28 @@ export async function answerHereOrThere(request: Request, options: ApiRequestOpt
 /**
  * What the server asks before it moves the site and after it, because only the site can try the way from here to there:
  * whether the site's own database is open for it, and what the server says about itself, or why it was not reached. The
- * site's build asks too, whether the server has the version that it needs (scripts/wait-for-server.mjs).
+ * site's build asks too, whether the server has the version that it needs (scripts/wait-for-server.mjs): with
+ * `?unless=open` nobody looks for a server that the site does not work with, and that perhaps is not there yet.
  */
 async function whoAnswers(request: Request, way: { origin: string; secret: string | undefined }): Promise<Response> {
   const began = Date.now();
-  const host = request.headers.get('host');
-  const question = (path: string) => new Request(new URL(path, request.url), { headers: host ? { host } : undefined });
+  const address = request.headers.get(VISITOR_ADDRESS);
+  const headers = new Headers();
+  for (const [name, value] of [['host', request.headers.get('host')], [VISITOR_ADDRESS, address]] as const) if (value) headers.set(name, value);
+  const question = (path: string) => new Request(new URL(path, request.url), { headers });
+  const say = (answer: { site: string; server: string | null; why?: string; updates?: unknown }) =>
+    Response.json({ ...answer, milliseconds: Date.now() - began }, { headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
   let closed = false;
-  const [own, there] = await Promise.all([
-    handleApiRequest(question('/api/health/ready'), {
-      moved: () => {
-        closed = true;
-        return Promise.resolve(new Response(null, { status: 503 }));
-      },
-    }),
-    passOn(question('/api/health/live'), undefined, { ...way, address: null }),
-  ]);
-  await Promise.all([own.body?.cancel(), there.response.body?.cancel()]);
+  const own = await handleApiRequest(question('/api/health/ready'), {
+    moved: () => {
+      closed = true;
+      return Promise.resolve(new Response(null, { status: 503 }));
+    },
+  });
+  await own.body?.cancel();
   const site = closed ? 'closed' : own.status === 200 ? 'open' : 'away';
-  const { state: server, why, updates } = there;
-  return Response.json({ site, server, milliseconds: Date.now() - began, why, updates: updates && JSON.parse(updates) }, { headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+  if (site === 'open' && new URL(request.url).searchParams.get('unless') === 'open') return say({ site, server: null });
+  const { state: server, response, why, updates } = await passOn(question('/api/health/live'), undefined, { ...way, address });
+  await response.body?.cancel();
+  return say({ site, server, why, updates: updates && JSON.parse(updates) });
 }

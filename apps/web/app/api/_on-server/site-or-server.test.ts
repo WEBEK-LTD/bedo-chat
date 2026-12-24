@@ -123,11 +123,12 @@ describe('the site or the server (D-76)', () => {
     const who = async () => {
       site.mockClear();
       asked.mockClear();
-      const response = await answerHereOrThere(new Request(`https://bedochat.test${SERVER_PATH}`, { headers: { host: 'bedochat.test', cookie: 'a=b', authorization: 'Bearer x' } }), { after });
+      const response = await answerHereOrThere(new Request(`https://bedochat.test${SERVER_PATH}`, { headers: { host: 'bedochat.test', cookie: 'a=b', authorization: 'Bearer x', 'x-nf-client-connection-ip': '203.0.113.7' } }), { after });
       expect(response.headers.get('cache-control')).toBe('no-store');
       const [url, init] = asked.mock.calls[0]!;
       expect(url).toBe('https://api.bedochat.test/api/health/live');
-      expect(Object.keys(Object.fromEntries(init.headers as Headers)).sort()).toEqual(['x-bedo-front', 'x-bedo-site']);
+      expect(Object.keys(Object.fromEntries(init.headers as Headers)).sort()).toEqual(['x-bedo-address', 'x-bedo-front', 'x-bedo-site']);
+      expect(Object.keys(Object.fromEntries(site.mock.calls[0]![0].headers)).sort()).toEqual(['host', 'x-nf-client-connection-ip']);
       expect([site.mock.calls.length, asked.mock.calls.length]).toEqual([1, 1]);
       return (await response.json()) as unknown;
     };
@@ -149,6 +150,18 @@ describe('the site or the server (D-76)', () => {
     // The next one is asked as if nothing had been.
     siteOpen = true;
     expect(await ask()).toEqual(['the site مرحبا', 1, 0]);
+  });
+
+  it('looks for the server only when the site needs it, if it is asked like that', async () => {
+    const who = async () => {
+      asked.mockClear();
+      const response = await answerHereOrThere(new Request(`https://bedochat.test${SERVER_PATH}?unless=open`), { after });
+      return [await response.json(), asked.mock.calls.length];
+    };
+    server = 'open';
+    expect(await who()).toEqual([{ site: 'open', server: null, milliseconds: expect.any(Number) }, 0]);
+    siteOpen = false;
+    expect(await who()).toEqual([{ site: 'closed', server: 'open', milliseconds: expect.any(Number) }, 1]);
   });
 
   it('never sends a request to the server twice', async () => {

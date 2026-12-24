@@ -144,7 +144,7 @@ test('both Netlify config files build the one site (D-28) and publish from the r
     // this app's folder: a bare ".next" would point at <repo>/.next.
     // D-28: whichever copy Netlify reads, it builds the one site from the web app (which includes the admin app).
     assert.equal(value('publish'), 'apps/web/.next', `apps/${app}/netlify.toml publish`);
-    assert.equal(value('command'), 'pnpm turbo run build --filter=@bedo/web', `apps/${app}/netlify.toml command`);
+    assert.equal(value('command'), 'pnpm turbo run build --filter=@bedo/web && node scripts/wait-for-server.mjs', `apps/${app}/netlify.toml command`);
     assert.equal(value('base'), undefined, `apps/${app}/netlify.toml must not set base`);
     for (const secret of SERVER_ONLY_ENV_NAMES) {
       assert.ok(!toml.includes(secret), `apps/${app}/netlify.toml must not mention ${secret}`);

@@ -94,7 +94,7 @@ test('admin pages and files keep the Admin Dashboard security headers; student p
 
 test('the site config keeps one build and one publish directory, and no server secrets', async () => {
   const toml = read('apps/web/netlify.toml');
-  assert.match(toml, /^\s*command = "pnpm turbo run build --filter=@bedo\/web"$/m);
+  assert.match(toml, /^\s*command = "pnpm turbo run build --filter=@bedo\/web && node scripts\/wait-for-server\.mjs"$/m);
   assert.match(toml, /^\s*publish = "apps\/web\/\.next"$/m);
   const { SERVER_ONLY_ENV_NAMES } = await import('../packages/config/dist/index.js');
   for (const secret of SERVER_ONLY_ENV_NAMES) assert.ok(!toml.includes(secret), secret);
@@ -140,7 +140,7 @@ test('either Package directory builds the one site: both netlify.toml files are 
   const web = read('apps/web/netlify.toml');
   const admin = read('apps/admin/netlify.toml');
   assert.equal(admin, web, 'apps/admin/netlify.toml must be byte-identical to apps/web/netlify.toml');
-  assert.equal(tomlValue(admin, 'build', 'command'), 'pnpm turbo run build --filter=@bedo/web');
+  assert.equal(tomlValue(admin, 'build', 'command'), 'pnpm turbo run build --filter=@bedo/web && node scripts/wait-for-server.mjs');
   assert.equal(tomlValue(admin, 'build', 'publish'), 'apps/web/.next');
   // The superseded D-27 guard is gone: a build from apps/admin no longer fails.
   assert.doesNotMatch(admin, /exit 1|ERROR: Bedo Chat/);

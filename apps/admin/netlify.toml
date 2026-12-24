@@ -18,7 +18,8 @@
 [build]
   # Builds @bedo/web and the workspace packages it depends on (Turborepo). Through turbo.json this first builds
   # the Admin Dashboard's static export, which the web build adds under /admin (D-26): one build, one deploy.
-  command = "pnpm turbo run build --filter=@bedo/web"
+  # D-76: once the API runs on the owner's server, the last part waits until that has this version too.
+  command = "pnpm turbo run build --filter=@bedo/web && node scripts/wait-for-server.mjs"
   publish = "apps/web/.next"
 
 [build.environment]
