@@ -42,8 +42,15 @@ export interface ApiRequestOptions {
 
 export interface ApiHandler {
   handle(request: Request, options?: ApiRequestOptions): Promise<Response>;
-  /** Waits for work after responses, then closes the application (tests, scripts). */
+  /** Builds the application now, and not only with the first request (server/program.ts). */
+  start(): Promise<void>;
+  /** Waits for work after responses, then closes the application (tests, scripts, server/program.ts). */
   close(): Promise<void>;
+}
+
+export interface ApiHandlerOptions {
+  /** D-73: a program that runs all the time keeps its database connections from one request to the next. */
+  keepConnections?: boolean;
 }
 
 /**
@@ -69,7 +76,7 @@ function boot(app: NestFastifyApplication): ApiRuntime {
   };
 }
 
-function errorResponse(status: number, code: string, message: string): Response {
+export function errorResponse(status: number, code: string, message: string): Response {
   return new Response(JSON.stringify({ error: { code, message, requestId: crypto.randomUUID() } }), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
@@ -102,7 +109,8 @@ export function clientIp(request: Request): string {
 export function createApiHandler(
   source: Record<string, string | undefined> = process.env,
   /** Builds the application (tests pass one with stand-ins for Waabek, Web Push and Realtime). */
-  createApplication: (env: ApiEnv) => Promise<NestFastifyApplication> = createApp,
+  createApplication: (env: ApiEnv) => Promise<NestFastifyApplication> = (env) => createApp(env),
+  { keepConnections = false }: ApiHandlerOptions = {},
 ): ApiHandler {
   let runtime: Promise<ApiRuntime> | null = null;
   const getRuntime = (): Promise<ApiRuntime> => {
@@ -113,7 +121,10 @@ export function createApiHandler(
     return runtime;
   };
   return {
-    handle: (request, options = {}) => answer(getRuntime, request, options),
+    handle: (request, options = {}) => answer(getRuntime, request, options, keepConnections),
+    async start() {
+      await getRuntime();
+    },
     async close() {
       const current = await runtime?.catch(() => null);
       runtime = null;
@@ -136,7 +147,7 @@ export function handleApiRequest(request: Request, options: ApiRequestOptions = 
   return defaultHandler.handle(request, options);
 }
 
-async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, options: ApiRequestOptions): Promise<Response> {
+async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, options: ApiRequestOptions, keepConnections: boolean): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname !== API_PUBLIC_PATH && !url.pathname.startsWith(`${API_PUBLIC_PATH}/`)) {
     return errorResponse(404, 'NOT_FOUND', 'Not found.');
@@ -171,7 +182,7 @@ async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, o
       await background?.();
     } finally {
       api.active -= 1;
-      if (api.active === 0) {
+      if (api.active === 0 && !keepConnections) {
         await api.database.closeIdle().catch((error: unknown) => new Logger('Api').warn(`Database connections could not be closed: ${error instanceof Error ? error.message : String(error)}`));
       }
     }

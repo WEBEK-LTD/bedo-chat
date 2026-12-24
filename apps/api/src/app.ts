@@ -4,10 +4,10 @@ import { ConsoleLogger, type LogLevel } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { ApiEnv } from '@bedo/config';
-import { AppModule } from './app.module.js';
+import { AppModule, type OutsideServices } from './app.module.js';
 import { RunningRequests } from './database/running-requests.js';
 
-const BODY_LIMIT_BYTES = 1024 * 1024;
+export const BODY_LIMIT_BYTES = 1024 * 1024;
 
 export function buildFastifyAdapter(env: ApiEnv): FastifyAdapter {
   return new FastifyAdapter({
@@ -78,8 +78,8 @@ export function buildLogger(env: Pick<ApiEnv, 'LOG_LEVEL' | 'NODE_ENV'>): Consol
 }
 
 /** The API application, initialised but not listening: requests are passed in by the website (serverless.ts). */
-export async function createApp(env: ApiEnv): Promise<NestFastifyApplication> {
-  const app = await NestFactory.create<NestFastifyApplication>(AppModule.forRoot(env), buildFastifyAdapter(env), {
+export async function createApp(env: ApiEnv, outside?: OutsideServices): Promise<NestFastifyApplication> {
+  const app = await NestFactory.create<NestFastifyApplication>(AppModule.forRoot(env, outside), buildFastifyAdapter(env), {
     logger: buildLogger(env),
   });
   await configureApp(app, env);

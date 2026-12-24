@@ -23,7 +23,6 @@ import { MessagingLimitsService } from './messaging-limits.service.js';
 import { PermissionService } from './permissions.service.js';
 import { PresenceService } from './presence.service.js';
 import { RealtimeActivityService } from './realtime-activity.service.js';
-import { RealtimeBroadcaster, SupabaseBroadcaster } from './realtime-broadcaster.js';
 import { NotificationSettingsController, ViewingController } from './notifications.controller.js';
 import { NotificationsService } from './notifications.service.js';
 import { RealtimeService } from './realtime.service.js';
@@ -70,7 +69,6 @@ import { ViewsService } from './views.service.js';
   providers: [
     PermissionService,
     PresenceService,
-    { provide: RealtimeBroadcaster, useClass: SupabaseBroadcaster },
     RealtimeService,
     UpdateLogService,
     ViewsService,

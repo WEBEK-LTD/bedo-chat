@@ -1,0 +1,185 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from 'node:http';
+import { Logger } from '@nestjs/common';
+import { BODY_LIMIT_BYTES } from '../app.js';
+import { CLOUDFLARE_VISITOR_HEADER } from '../common/cloudflare.js';
+import { API_PUBLIC_PATH } from '../security/csrf.js';
+import { type ApiHandler, CLIENT_IP_HEADER, errorResponse } from '../serverless.js';
+
+/**
+ * D-73: the API as a program of its own, for a server of the owner's. The pages stay where they are, and what comes in
+ * there under /api is passed on to this program by the website's front (at Netlify's edge). Every request is answered by
+ * exactly the same code as inside the website (serverless.ts); only what is around it is different: the program runs all
+ * the time, so it keeps its database connections.
+ *
+ * Only requests that carry the front's proof are answered. What the front says about a visitor (their address, the site
+ * they are on) is believed because of that proof, and nothing else that names an address is.
+ */
+
+/** The proof that a request comes from the website's front: frontProof(). */
+export const FRONT_HEADER = 'x-bedo-front';
+/** The address from which the visitor reached the front. */
+export const FRONT_ADDRESS_HEADER = 'x-bedo-address';
+/** The site the browser is on, such as bedochat.com: on the way here the Host header names this program instead. */
+export const FRONT_HOST_HEADER = 'x-bedo-host';
+/** What Cloudflare told the front about the visitor (D-69); on the way here the header of that name is about the front. */
+export const FRONT_CLOUDFLARE_HEADER = 'x-bedo-cloudflare-visitor';
+
+const FRONT_PURPOSE = 'bedo website front v1';
+
+/** Made from a secret that both sides have (ACCESS_TOKEN_SECRET), as for the scheduled function; the secret stays there. */
+export function frontProof(accessTokenSecret: string): string {
+  return createHmac('sha256', accessTokenSecret).update(FRONT_PURPOSE).digest('hex');
+}
+
+/** Headers in which something on the way here names an address, a host or a scheme. */
+const ROUTE_HEADERS = /^(?:x-bedo-(?:front|address|host|cloudflare-visitor)|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*)$/;
+
+/** Tunnels keep a connection that nobody uses for 90 seconds; this side must not be the one that closes it. */
+const KEEP_ALIVE_MS = 120_000;
+/** How long the program waits for what it is still doing before it ends. */
+const LAST_WORK_MS = 20_000;
+
+export interface ProgramOptions {
+  api: ApiHandler;
+  /** The proof that requests must carry. */
+  proof: string;
+  /** Requests that are not for the API (the trial's photos and files). They carry the proof too. */
+  other?: (request: IncomingMessage, response: ServerResponse) => Promise<boolean>;
+}
+
+export interface Program {
+  readonly server: Server;
+  /** Whether a request comes from the website's front. */
+  isFront(request: IncomingMessage): boolean;
+  /** Takes no new requests, finishes those it has and their work after the response, and closes the application. */
+  close(): Promise<void>;
+}
+
+const one = (value: string | string[] | undefined): string | undefined => (Array.isArray(value) ? value[0] : value);
+
+/** The body, up to one byte more than the API accepts: then the API refuses it, and the rest is not read. */
+async function readBody(request: IncomingMessage): Promise<{ body: Buffer; tooLarge: boolean }> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    chunks.push(chunk);
+    size += chunk.length;
+    if (size > BODY_LIMIT_BYTES) break;
+  }
+  return { body: Buffer.concat(chunks).subarray(0, BODY_LIMIT_BYTES + 1), tooLarge: size > BODY_LIMIT_BYTES };
+}
+
+/** The request as the website itself would have handed it to the API. */
+function websiteRequest(incoming: IncomingMessage, body: Buffer): Request {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(incoming.headers)) {
+    if (value === undefined || ROUTE_HEADERS.test(name) || name === 'connection' || name === 'keep-alive' || name === 'transfer-encoding') continue;
+    headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+  }
+  const host = one(incoming.headers[FRONT_HOST_HEADER]) ?? incoming.headers.host ?? 'localhost';
+  headers.set('host', host);
+  const address = one(incoming.headers[FRONT_ADDRESS_HEADER]);
+  if (address) headers.set(CLIENT_IP_HEADER, address);
+  const behindCloudflare = one(incoming.headers[FRONT_CLOUDFLARE_HEADER]);
+  if (behindCloudflare) headers.set(CLOUDFLARE_VISITOR_HEADER, behindCloudflare);
+  const method = incoming.method ?? 'GET';
+  return new Request(new URL(incoming.url ?? '/', `https://${host}`), {
+    method,
+    headers,
+    body: method === 'GET' || method === 'HEAD' || body.length === 0 ? undefined : new Uint8Array(body),
+  });
+}
+
+function outgoingHeaders(response: Response): OutgoingHttpHeaders {
+  const headers: OutgoingHttpHeaders = {};
+  response.headers.forEach((value, name) => {
+    if (name !== 'set-cookie') headers[name] = value;
+  });
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length > 0) headers['set-cookie'] = cookies;
+  return headers;
+}
+
+export function createProgram({ api, proof, other }: ProgramOptions): Program {
+  const logger = new Logger('Server');
+  const expected = Buffer.from(proof, 'utf8');
+  /** Requests being answered, and work that goes on after its response. */
+  const working = new Set<Promise<void>>();
+  let closing: Promise<void> | null = null;
+
+  const isFront = (request: IncomingMessage): boolean => {
+    const given = Buffer.from(one(request.headers[FRONT_HEADER]) ?? '', 'utf8');
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  };
+
+  const track = (work: Promise<void>): void => {
+    working.add(work);
+    void work.finally(() => working.delete(work));
+  };
+
+  const send = async (request: IncomingMessage, outgoing: ServerResponse, response: Response, last = false): Promise<void> => {
+    const body = Buffer.from(await response.arrayBuffer());
+    if (outgoing.destroyed) return; // the visitor is gone
+    // The connections of a program that is ending are closed one by one, each after its answer.
+    if (last || closing) outgoing.setHeader('connection', 'close');
+    const empty = request.method === 'HEAD' || response.status === 204 || response.status === 304;
+    outgoing.writeHead(response.status, { ...outgoingHeaders(response), ...(empty ? {} : { 'content-length': body.length }) });
+    outgoing.end(empty ? undefined : body);
+  };
+
+  const respond = async (request: IncomingMessage, outgoing: ServerResponse): Promise<void> => {
+    if (!isFront(request)) {
+      await send(request, outgoing, errorResponse(404, 'NOT_FOUND', 'Not found.'), true);
+      return;
+    }
+    const path = (request.url ?? '/').split('?', 1)[0]!;
+    if (path !== API_PUBLIC_PATH && !path.startsWith(`${API_PUBLIC_PATH}/`) && (await other?.(request, outgoing))) return;
+    const { body, tooLarge } = await readBody(request);
+    const after: Array<() => Promise<void>> = [];
+    const response = await api.handle(websiteRequest(request, body), { after: (work) => after.push(work) });
+    await send(request, outgoing, response, tooLarge);
+    // Codes, notifications and signals begin when the answer is on its way, as on the website.
+    await Promise.all(after.map((work) => work()));
+  };
+
+  const server = createServer({ keepAlive: true, keepAliveTimeout: KEEP_ALIVE_MS }, (request, outgoing) => {
+    outgoing.on('error', () => undefined); // the visitor went away while the answer was written
+    track(
+      respond(request, outgoing).catch(async (error: unknown) => {
+        if (request.destroyed && !request.complete) return; // cut off while it was still arriving
+        logger.error(`${request.method} ${(request.url ?? '').split('?', 1)[0]} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+        if (!outgoing.headersSent) await send(request, outgoing, errorResponse(500, 'INTERNAL', 'Something went wrong.'), true).catch(() => outgoing.destroy());
+      }),
+    );
+  });
+
+  return {
+    server,
+    isFront,
+    close() {
+      closing ??= (async () => {
+        const closed = server.listening ? new Promise<void>((resolve) => server.close(() => resolve())) : Promise.resolve();
+        server.closeIdleConnections();
+        let limit: NodeJS.Timeout | undefined;
+        const finished = (async () => {
+          while (working.size > 0) await Promise.allSettled([...working]);
+        })();
+        await Promise.race([
+          finished,
+          new Promise<void>((resolve) => {
+            limit = setTimeout(() => {
+              logger.warn(`${working.size} requests were not finished in ${LAST_WORK_MS / 1000} seconds`);
+              resolve();
+            }, LAST_WORK_MS);
+          }),
+        ]);
+        clearTimeout(limit);
+        server.closeAllConnections();
+        await closed;
+        await api.close();
+      })();
+      return closing;
+    },
+  };
+}
