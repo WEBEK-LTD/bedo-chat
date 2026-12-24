@@ -51,7 +51,7 @@ describe('bedo-live status (D-76)', () => {
     expect(say({ updates: updates({}) }).at(-1)).toBe('Its program is the newest one (5c100b7, looked 20 seconds ago).');
     expect(say({ updates: updates({ looked: '2026-12-24T09:05:52.000Z' }) }).at(-1)).toBe('NOT WELL: GitHub does not answer. Its program is the newest one (5c100b7, looked 5 hours ago).');
     expect(say({ updates: updates({ main: two }) }).at(-1)).toBe('There is a newer program (1f2e11f), and it is on its way.');
-    expect(say({ updates: updates({ main: two, failed: two, why: 'It does not start' }) }).at(-1)).toBe('NOT WELL: There is a newer program (1f2e11f), but it does not work here: It does not start.');
+    expect(say({ updates: updates({ main: two, failed: two, why: 'It does not start' }) }).at(-1)).toBe('NOT WELL: There is a newer program (1f2e11f), but it does not work here: It does not start. All that it said: journalctl -u bedo-live-update');
     expect(say({ updates: updates({ running: null, main: null, looked: null }) })).toHaveLength(2);
   });
 

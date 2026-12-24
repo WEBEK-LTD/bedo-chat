@@ -106,7 +106,9 @@ export class Keeper {
   /** Everything that has to be right before the site can move to this server. Nothing is closed, and the site goes on. */
   async check(): Promise<void> {
     const { old, own, compare } = this.options;
-    if ((await this.where()) !== old) throw new Error('The site works on this server already, or it is not known where it works: bedo-live status');
+    const open = await this.where();
+    if (open === own) throw new Error('The site works on this server already');
+    if (!open) throw new Error('It is not known which of the two databases has the newest data: bedo-live status');
     const says = await this.options.askSite();
     if (!says) throw new Error('The site does not say how it finds this server. Is its newest version online?');
     if (says.server === 'away') throw new Error(`The site does not reach this server${says.why ? `: ${says.why}` : ''}`);

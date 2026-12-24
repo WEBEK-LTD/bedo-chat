@@ -107,7 +107,7 @@ update() { # update [by-itself]
     [ "$code" != 0 ] || break
   done
   if [ "$code" != 0 ]; then
-    FAILED=$MAIN WHY=$(sed -n 's/^STOPPED[^:]*: //p' "$WORKSHOP/said" | tail -n 1 | cut -c 1-300)
+    FAILED=$MAIN WHY=$(sed -nE 's/^STOPPED[^:]*: //p' "$WORKSHOP/said" | tail -n 1 | sed -E 's/; the lines above say why\..*//; s/\.$//' | cut -c 1-300)
     write_down
     stop "the newest version (${MAIN:0:7}) does not work here. The one before it goes on."
   fi

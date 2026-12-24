@@ -323,7 +323,7 @@ part_live() {
   until_true 600 says '2/5 Bringing' shown back
   on pkill -KILL -f 'window.py /root/back'
   check 'the window is closed on the way back: it goes on' until_true 1200 stands open closed
-  until_true 600 on sh -c '! systemctl is-active --quiet bedo-live-keeper@back.service'
+  until_true 600 nothing_moves
   nap 5
   end_writing back
   check "the site works with the old database again (it stood still for $(of back longestPauseSeconds) seconds)" is "$(where)" old
@@ -372,7 +372,7 @@ part_live_updates() {
   publish 3 'echo "const broken: number = \"text\";" >> apps/api/src/app.ts'
   check 'one that cannot be made is left out' until_true 6000 failed_version 3
   check 'the status says why' says 'NOT WELL: There is a newer program (0000000), but it does not work here: the program could not be made' on bedo-live status
-  publish 4 'sed -i "s/^export async function createApp(/export async function createApp(...given: Parameters<typeof makeApp>): ReturnType<typeof makeApp> { if (given) throw new Error(\"this one does not start\"); return makeApp(...given); }\nasync function makeApp(/" apps/api/src/app.ts'
+  publish 4 'sed -i "s/^export async function createApp(.*{\$/&\n  if (process.uptime() > 0) throw new Error(\"this one does not start\");/" apps/api/src/app.ts && grep -q "this one does not start" apps/api/src/app.ts'
   check 'one that does not start is left out' until_true 6000 failed_version 4
   check 'the status says why' says 'but it does not work here: this one does not start' on bedo-live status
   publish 5 'echo "create table app.half (id integer); create tabel app.nothing ();" > supabase/migrations/20990102000000_broken.sql'
@@ -518,5 +518,8 @@ cut_off() { # cut_off <what> <move or back>
   esac
 }
 is_well() { # nobody is on the way any more, the site answers, and it works with exactly one of the two databases
-  on sh -c '! systemctl is-active --quiet bedo-live-keeper@move.service bedo-live-keeper@back.service' && says '"status":"ok"' the_site /api/health/ready && [ -n "$(where)" ]
+  nothing_moves && says '"status":"ok"' the_site /api/health/ready && [ -n "$(where)" ]
+}
+nothing_moves() { # a move that is at work is "activating" and not "active"
+  on sh -c '! systemctl show -p ActiveState bedo-live-keeper@move.service bedo-live-keeper@back.service | grep -qvE "^(ActiveState=(inactive|failed))?$"'
 }
