@@ -27,8 +27,13 @@ export interface DatabaseStand {
 
 /** How long the sessions of the site may take to end. */
 const LAST_SESSIONS_MS = 60_000;
+/** No answer after this long: the line to the database is cut, and nothing says so by itself. */
+const ANSWER_LIMIT_MS = 120_000;
+
+const GOODBYE_MS = 3_000;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const cutOff = (client: pg.Client) => (client as unknown as { connection: { stream: { destroy(): void } } }).connection.stream.destroy();
 
 /** One of the site's two databases, as the server's user sees it. */
 export class SiteDatabase {
@@ -43,7 +48,7 @@ export class SiteDatabase {
   /** The one connection of this object, a new one after the last was lost. */
   async connection(): Promise<pg.Client> {
     this.client ??= (async () => {
-      const client = new pg.Client({ application_name: 'bedo-live', connectionTimeoutMillis: 20_000, keepAlive: true, ...this.config });
+      const client = new pg.Client({ application_name: 'bedo-live', connectionTimeoutMillis: 20_000, query_timeout: ANSWER_LIMIT_MS, keepAlive: true, ...this.config });
       const lost = () => {
         this.client = null;
       };
@@ -68,7 +73,18 @@ export class SiteDatabase {
   async disconnect(): Promise<void> {
     const client = await this.client?.catch(() => null);
     this.client = null;
-    await client?.end().catch(() => undefined);
+    if (!client) return;
+    // Over a line that is cut, nobody says goodbye.
+    const patience = setTimeout(() => cutOff(client), GOODBYE_MS);
+    await client.end().catch(() => undefined);
+    clearTimeout(patience);
+  }
+
+  /** Cuts the connection off, also in the middle of a query, which fails then. The next question opens a new one. */
+  async abandon(): Promise<void> {
+    const client = await this.client?.catch(() => null);
+    this.client = null;
+    if (client) cutOff(client);
   }
 
   private async ask<T extends pg.QueryResultRow>(sql: string, values: unknown[] = []): Promise<T> {

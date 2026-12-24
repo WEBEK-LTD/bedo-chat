@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process';
 import { createReadStream, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createCipheriv, createHash, createHmac, randomBytes, X509Certificate } from 'node:crypto';
 import http from 'node:http';
@@ -6,7 +6,7 @@ import https from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultMigrationsDir, runMigrations } from '@bedo/db';
+import { defaultMigrationsDir, makeEqual, runMigrations, SiteDatabase } from '@bedo/db';
 import { encryptWaabekApiKey } from '@bedo/server-crypto';
 import pg from 'pg';
 import { type Browser, chromium } from 'playwright-core';
@@ -550,12 +550,14 @@ export interface Move {
   serverUrl: string;
   /** What the server says about itself. */
   state(word: ServerState): void;
-  /** Takes the API's rights in this place's database away, and ends what is still open there. */
+  /** The steps of a move, one by one, with as much time between them as a test wants. Closes this place's database. */
   close(where: Place): Promise<void>;
-  /** Gives them back. */
-  open(where: Place): Promise<void>;
-  /** Puts the data of this place's database into the other one, instead of what is there. Both are closed. */
+  /** Gives the other database everything that this place's has. */
   copy(from: Place): Promise<void>;
+  /** The site works with this place's database from now on. */
+  open(where: Place): Promise<void>;
+  /** All of it by the server's own program (apps/api/src/server/keeper-main.ts): whether that worked, and what it said. */
+  run(what: 'keep' | 'move' | 'back'): Promise<{ worked: boolean; said: string }>;
 }
 
 type Place = 'site' | 'server';
@@ -598,9 +600,22 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   const edge = (options.move ?? API_IN) === 'edge';
   const serverLogin = `${login}_server`;
   const serverDb = options.move ? `${dbName}_server` : dbName;
-  if (moved || options.move) await query(adminUrl, `create role ${serverLogin} login password '${password}' in role bedo_runtime`);
+  if (moved || options.move) await query(adminUrl, `create role ${serverLogin} login password '${password}'${moved ? ' in role bedo_runtime' : ''}`);
   if (moved) await query(adminUrl, `revoke bedo_runtime from ${login}`);
-  if (options.move) await query(adminUrl, `create database ${serverDb} template ${dbName}`);
+  if (options.move) {
+    await query(adminUrl, `create database ${serverDb} template ${dbName}`);
+    // The server's user of each database (docs/owner-sql/new-server-read-only-user.sql), and what a move needs in both.
+    const functions = readFileSync(path.join(repoRoot, 'docs/owner-sql/site-move-functions.sql'), 'utf8');
+    for (const [user, name] of [
+      [login, dbName],
+      [serverLogin, serverDb],
+    ] as const) {
+      await query(adminUrl, `create role ${user}_copy login bypassrls password '${password}'`);
+      await query(adminUrl, `grant pg_read_all_data to ${user}_copy`);
+      await query(adminUrl, `alter role ${user}_copy set default_transaction_read_only = on`);
+      await query(ownerOf(name), functions.replaceAll('bedo_api', user).replaceAll('bedo_copy', `${user}_copy`));
+    }
+  }
   if (options.waabekKey !== false) {
     // As if a Super Admin had saved it in the Admin Dashboard (D-32): sign-in codes can be delivered.
     await query(ownerUrl, 'update app.otp_settings set waabek_api_key_enc = $1', [encryptWaabekApiKey(settingsKey, E2E_WAABEK_KEY)]);
@@ -628,7 +643,8 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     // Trusts this run's stand-in certificate, as the server trusts waabek.com and supabase.co in production.
     NODE_EXTRA_CA_CERTS: certificate.certPath,
   };
-  const stateFile = path.join(mkdtempSync(path.join(tmpdir(), 'bedo-e2e-state-')), 'state');
+  const stateFolder = mkdtempSync(path.join(tmpdir(), 'bedo-e2e-state-'));
+  const stateFile = path.join(stateFolder, 'state');
   const state = (word: ServerState) => writeFileSync(stateFile, word === 'moving' ? `moving ${Math.floor(Date.now() / 1000) + 600}\n` : `${word}\n`);
   state(moved ? 'open' : 'closed');
   const processes = [
@@ -658,30 +674,44 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     await services.stop();
     await new Promise((resolve) => setTimeout(resolve, 500));
     for (const name of new Set([dbName, serverDb])) await query(adminUrl, `drop database if exists ${name} with (force)`);
-    for (const name of [login, serverLogin]) await query(adminUrl, `drop role if exists ${name}`);
+    for (const name of [login, serverLogin, `${login}_copy`, `${serverLogin}_copy`]) await query(adminUrl, `drop role if exists ${name}`);
   };
 
-  const places = { site: { url: ownerUrl, user: login }, server: { url: ownerOf(serverDb), user: serverLogin } };
+  const places = { site: { url: ownerUrl, copy: signedIn(`${login}_copy`, dbName) }, server: { url: ownerOf(serverDb), copy: signedIn(`${serverLogin}_copy`, serverDb) } };
+  const other = (where: Place): Place => (where === 'site' ? 'server' : 'site');
   const move: Move = {
     serverUrl: places.server.url,
     state,
     async close(where) {
-      const { user } = places[where];
-      await query(adminUrl, `revoke bedo_runtime from ${user}`);
-      // Only after that: a connection that is opened from now on has no rights any more.
-      const { rows } = await query<{ ended: boolean }>(adminUrl, 'select pg_terminate_backend(pid, 5000) as ended from pg_stat_activity where usename = $1', [user]);
-      if (rows.some(({ ended }) => !ended)) throw new Error(`a connection of ${user} did not end`);
-    },
-    async open(where) {
-      await query(adminUrl, `grant bedo_runtime to ${places[where].user}`);
+      const { url } = places[where];
+      await query(url, 'select bedo_move.close(600)');
+      const { rows } = await query<{ left: number }>(url, 'select bedo_move.end_sessions() as left');
+      if (rows[0]!.left > 0) throw new Error(`the site still has ${rows[0]!.left} connections`);
     },
     async copy(from) {
-      const [source, target] = from === 'site' ? [places.site, places.server] : [places.server, places.site];
-      const { rows } = await query<{ tables: string }>(target.url, `select string_agg(format('%I.%I', schemaname, tablename), ', ') as tables from pg_tables where schemaname in ('app', 'audit', 'app_meta')`);
-      const data = execFileSync('pg_dump', ['--data-only', '--disable-triggers', '--schema=app', '--schema=audit', '--schema=app_meta', source.url], { maxBuffer: 256 * 1024 * 1024, stdio: 'pipe' });
-      execFileSync('psql', ['--quiet', '--no-psqlrc', '--single-transaction', '--set=ON_ERROR_STOP=1', target.url], {
-        input: Buffer.concat([Buffer.from(`set session_replication_role = replica;\ntruncate ${rows[0]!.tables};\n`), data]),
-        stdio: 'pipe',
+      const [one, two] = [new SiteDatabase('one', { connectionString: places[from].copy }), new SiteDatabase('the other', { connectionString: places[other(from)].copy })];
+      try {
+        await makeEqual(await one.connection(), await two.connection());
+      } finally {
+        await Promise.all([one.disconnect(), two.disconnect()]);
+      }
+    },
+    async open(where) {
+      await query(places[other(where)].url, 'select bedo_move.stay_closed()');
+      await query(places[where].url, 'select bedo_move.open(true)');
+    },
+    run(what) {
+      return new Promise((resolve) => {
+        const env = {
+          ...process.env,
+          BEDO_SITE: SITE_URL,
+          BEDO_OLD: places.site.copy,
+          BEDO_OWN: places.server.copy,
+          BEDO_COMPARE_SQL: path.join(repoRoot, 'deploy/server/compare.sql'),
+          BEDO_STATE_FOLDER: stateFolder,
+          BEDO_KEPT: stateFolder,
+        };
+        execFile('node', ['dist/server/keeper-main.js', what], { cwd: path.join(repoRoot, 'apps/api'), env }, (error, stdout, stderr) => resolve({ worked: !error, said: stdout + stderr }));
       });
     },
   };

@@ -118,6 +118,7 @@ describe.runIf(enabled).each([
 
   it('goes on with the server, without a build, a new page or a new sign-in', async () => {
     await stack.move.copy('site');
+    await stack.move.open('server');
     stack.move.state('open');
     await shown(ben, 'Written while the site moves 1');
     await shown(ben, 'Written while the site moves 2');
@@ -175,5 +176,49 @@ describe.runIf(enabled).each([
       expect(await page.evaluate(() => 'sameApp' in window)).toBe(true);
       expect(await messages(page).getByText(/^Not sent/).count()).toBe(0);
     }
+  });
+
+  it("is moved there and back by the server's own program, while two people write all the time", async () => {
+    const sent: Record<string, string[]> = { Ana: [], Ben: [] };
+    let writing = true;
+    const chatter = async (page: Page, name: string) => {
+      for (let n = 1; writing; n += 1) {
+        const text = `${name} ${n}`;
+        await write(page, text);
+        sent[name]!.push(text);
+        await page.waitForTimeout(500); // nobody may write more than 30 a minute
+      }
+    };
+    const both = Promise.all([chatter(ana, 'Ana'), chatter(ben, 'Ben')]);
+    const later = (count: number) => {
+      const wanted = sent.Ana!.length + count;
+      return expect.poll(() => sent.Ana!.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(wanted);
+    };
+    await later(2);
+    const there = await stack.move.run('move');
+    expect(there, there.said).toMatchObject({ worked: true });
+    expect(there.said).toContain("It answers, with this server's database");
+    await later(4);
+    const back = await stack.move.run('back');
+    expect(back, back.said).toMatchObject({ worked: true });
+    expect(back.said).toContain('It answers, with the old database');
+    await later(2);
+    writing = false;
+    await both;
+
+    const all = await expect
+      .poll(async () => (await stored(stack.ownerUrl)).filter((text) => /^(?:Ana|Ben) \d+$/.test(text)).length, { timeout: 30_000 })
+      .toBe(sent.Ana!.length + sent.Ben!.length)
+      .then(() => stored(stack.ownerUrl));
+    for (const name of ['Ana', 'Ben']) expect(all.filter((text) => text.startsWith(`${name} `) && /\d$/.test(text))).toEqual(sent[name]);
+    for (const page of [ana, ben]) {
+      for (const text of [sent.Ana!.at(-1)!, sent.Ben!.at(-1)!]) await shown(page, text);
+      await expect.poll(() => messages(page).getByText(/^Not sent/).count()).toBe(0);
+      expect(await page.evaluate(() => 'sameApp' in window)).toBe(true);
+    }
+    // On the way both databases were used, and now they have the same.
+    expect(there.said + back.said).not.toContain('Found:');
+    expect((await stack.move.run('keep')).worked).toBe(true);
+    expect(await stored(stack.move.serverUrl)).toEqual(await stored(stack.ownerUrl));
   });
 });
