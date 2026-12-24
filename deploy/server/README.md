@@ -1,9 +1,14 @@
-# The database on a server of your own
+# Bedo Family on a server of your own
 
-`install.sh` gives a cPanel/WHM server (CloudLinux, AlmaLinux, Rocky Linux or Red Hat 8, 9 or 10) a PostgreSQL 17 of its
-own for Bedo Family, and `bedo-copy` fills it with complete, checked copies of the live database, photos and files at
-Supabase: every night, and whenever the button in the Admin Dashboard is pressed. The site keeps using the old database all
-the time: nothing here changes it. See D-71 and D-72 in `docs/DECISIONS.md`.
+Three things for a cPanel/WHM server (CloudLinux, AlmaLinux, Rocky Linux or Red Hat 8, 9 or 10). Each one needs the one
+before it, and none of them changes the live site by being installed:
+
+1. **Copies** (`install.sh`, `bedo-copy`; D-71 and D-72 in `docs/DECISIONS.md`): a PostgreSQL 17 of its own, filled with
+   complete, checked copies of the site's database, photos and files: every night, and whenever the button in the Admin
+   Dashboard is pressed.
+2. **A trial** (`api/install.sh`, `bedo-api`; D-73): the whole site on such a copy, to try it on a phone. It can reach nobody.
+3. **The site itself** (`live/install.sh`, `bedo-live`; D-76): its database and its program on this server. One command
+   moves the site here, and another one moves it back.
 
 ## Install
 
@@ -78,6 +83,10 @@ The database has no network port; only root and the system user `bedo-db` can op
 and two cores, a copy 1 GB. The old database shuts an address out after several refused sign-ins, so the installer never
 signs in there, and after a refused one `bedo-copy` waits ten minutes.
 
+**Once the site works on this server** (see below), a copy is taken of its database here instead of the old one, and says
+so: nothing of it comes over the network then, and it is complete also while the old database is away. Only the list of the
+photos and files still comes from there, because they stay where they are.
+
 ## Try the whole site on this server
 
 `api/install.sh` brings the site's own program here (D-73): the one that answers what the website and the apps ask, made
@@ -114,7 +123,7 @@ one leaves its database behind: `bedo-api trial stop`.)
 
 | Where | What |
 | --- | --- |
-| `/opt/bedo-api` | Node.js, the program (this one and the one before), `cloudflared`, and the command. Nothing with another checksum than the one in `install.sh` is opened, and the program is made by a user that exists only meanwhile and can write in one folder |
+| `/opt/bedo-api` | Node.js, the program (this one and the one before), `cloudflared`, and the command. Nothing with another checksum than the one in `program.sh` is opened, and the program is made by a user that exists only meanwhile and can write in one folder |
 | `/usr/local/bin/bedo-api` | a link to the command |
 | the system user `bedo-trial` | the program and its check work as this user |
 | only during a trial | the database and the role `bedo_trial` and `bedo-trial`, one line in `/etc/bedo-db/pg_hba.conf`, `/var/lib/bedo-trial` (photos, files, codes), `/run/bedo-trial` (keys), and the units `bedo-trial*` in `/run/systemd/system` |
@@ -127,15 +136,89 @@ rm -rf /opt/bedo-api /usr/local/bin/bedo-api /run/bedo-trial.lock /root/bedo-api
 userdel bedo-trial
 ```
 
+## The site itself on this server
+
+`live/install.sh` brings everything that the site needs here and starts it beside the live site, which goes on as before.
+The site moves later, with a command, on a day that you choose.
+
+**Before it:** the site has this version (it has to know of a server); this server has a complete copy and is connected with
+the Admin Dashboard; `docs/owner-sql/site-move-functions.sql` was run once in the old database (it only adds functions).
+
+In WHM → Terminal, as root, with the commit that the site has in place of `COMMIT`:
+
+```bash
+rm -rf /root/bedo-live && mkdir -p /root/bedo-live && curl -fsSL https://codeload.github.com/WEBEK-LTD/bedo-chat/tar.gz/COMMIT | tar xz -C /root/bedo-live --strip-components=1 && bash /root/bedo-live/deploy/server/live/install.sh
+```
+
+It asks for two things on the way, once:
+
+- **The site's keys.** Admin Dashboard → **Server copies** shows the same code as the window. Compare them, and say yes there
+  with a code of the authenticator app (Super Admin only). The keys come sealed for this server, and only the site's program
+  can read them here. They are tried: WhatsApp, photos and files, the signals of new messages, Apple and Google each have to
+  take them. Nobody gets a message from that.
+- **The way from the website.** The window shows a link. Open it where you are signed in to Cloudflare, choose the site's
+  domain and press **Authorize**. `api.bedochat.com` leads to this server then, through a call that the server makes to
+  Cloudflare. No port is opened. A new address can take up to half an hour until it is known everywhere; the installer waits.
+
+It ends with `READY`. If it stops before that, it says why, and the same line goes on from there. Then:
+
+| Command | What it does |
+| --- | --- |
+| `bedo-live status` | says where the site works, up to when the other database has everything, and what runs here |
+| `bedo-live check` | tries everything that a move needs. It changes nothing |
+| `bedo-live move` | moves the site here. It asks before it begins |
+| `bedo-live back` | moves the site back to the old database, with everything that was written here. It asks before it begins |
+| `bedo-live update` | brings the newest version of the program now. It comes by itself a few minutes after a merge |
+| `bedo-live keys` | gets the site's keys from the website again, as long as the site does not work here |
+| `bedo-live key NAME` | gives one of the site's keys another value here, for example `bedo-live key FCM_SERVICE_ACCOUNT` (several names when they belong together). It is asked for without being shown, tried like the others, and left out when it does not work |
+| `bedo-live link` | makes the way from the website again |
+| `bedo-live remove` | takes all of this away, as long as the site does not work here |
+
+**What a move is.** This server's database is brought up to date while the site goes on. Then the old one is closed, the
+last seconds are carried over, and both are compared, value for value. Only when they are the same, this one is opened, and
+the site is asked whether it works. That takes some seconds; what people write meanwhile waits in their app and is sent by
+itself. If anything is not right, the site goes on with the database that it came from. The command belongs to the system,
+not to the window: closing the window stops nothing. A move that is cut off all the same (the power, the network, one of the
+databases) is brought to its end or undone by the next look, a minute later.
+
+**After it** the old database at Supabase goes on as a reserve and gets what is new every minute. The dashboard's **Site
+monitoring** shows up to when it has everything and how much space is left on this server; the Super Admins get a WhatsApp
+when it is an hour behind, or when less than 5 GB are free. Photos, files and the signals of new messages stay at Supabase.
+
+**If this server is ever lost for good**, the site goes on with the old database after one line in Supabase's SQL editor. It
+is at the top of `docs/owner-sql/site-move-functions.sql`. What was written since the reserve got its last update, normally
+less than a minute, is lost then, so nothing does this by itself.
+
+**New versions.** Every minute the server looks at the branch `main`. A new version is made here, tried beside the one that
+works, and takes over without a gap; one that cannot be made or does not start is left out, and `bedo-live status` says why.
+Updates of the database are run with it, and reach the old database too. The website's own build waits for this at its end.
+Only what root runs (`deploy/server`) and the versions of Node.js, pnpm and cloudflared stay as they are until the installer
+runs again: use the line above with the new commit when one of them changed.
+
+| Where | What |
+| --- | --- |
+| `/opt/bedo-live` | PostgreSQL 17 (the same as for the copies), Node.js, the program (this one and the one before), `cloudflared`, and the command |
+| `/etc/bedo-live` | settings; the site's keys (`keys.json`) and the key of the way through Cloudflare (`link.json`), both 0400 and each for one system user only |
+| `/var/lib/bedo-live` | the live database (in `/home` when `/var/lib` has less than 5 GB free) |
+| `/etc/systemd/system/bedo-live*` | `bedo-live-db` (the database), `bedo-live.socket` and `bedo-live@1`, `@2` (the program, twice, so that one can start again unnoticed), `bedo-live-link@1`, `@2` (the way from the website), `bedo-live-keep` (every minute: what is new goes to the other database), `bedo-live-keeper@` (a move), `bedo-live-update` (new versions) |
+| `/usr/local/bin/bedo-live` | a link to the command |
+| the system users `bedo-live` and `bedo-link` | the program, and the way from the website |
+
+The database has no network port here either. `bedo-live remove` takes all of it away again and leaves the copies. It says
+which two entries are left at Cloudflare.
+
 ## Remove it again
 
-This deletes the copies on this server too. The live database at Supabase is not touched.
+This deletes the copies on this server too. The database at Supabase is not touched. The site itself has to be away from
+here first (`bedo-live back`, then `bedo-live remove`).
 
 ```bash remove
-for unit in bedo-ask.service bedo-copy.timer bedo-copy.service bedo-db.service; do systemctl disable --now "$unit"; done
-rm -rf /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /home/bedo-db /root/bedo-server /usr/local/bin/bedo-copy /etc/systemd/system/bedo-db.service /etc/systemd/system/bedo-copy.service /etc/systemd/system/bedo-copy.timer /etc/systemd/system/bedo-ask.service
-systemctl daemon-reload
-userdel bedo-db
+if [ -e /opt/bedo-live ]; then echo 'The site itself is on this server. First: bedo-live remove'; else
+  for unit in bedo-ask.service bedo-copy.timer bedo-copy.service bedo-db.service; do systemctl disable --now "$unit"; done
+  rm -rf /opt/bedo-db /etc/bedo-db /var/lib/bedo-db /home/bedo-db /root/bedo-server /usr/local/bin/bedo-copy /etc/systemd/system/bedo-db.service /etc/systemd/system/bedo-copy.service /etc/systemd/system/bedo-copy.timer /etc/systemd/system/bedo-ask.service
+  systemctl daemon-reload
+  userdel bedo-db
+fi
 ```
 
 What the installer added to CSF after a yes stays: `5432` in `TCP_OUT` (`/etc/csf/csf.conf`) and `user:bedo-db`
@@ -155,3 +238,10 @@ The trial has parts of its own (`trial`, `trial_eight`, `trial_ten`): installing
 gets a code, what the program and its front can reach, and every way in which a trial ends, also by a killed window or a
 restart of the server. `cloudflared` is fetched and checked there, but never started: `test/tunnel.mjs` plays it, so no test
 is ever on the internet.
+
+The live site has its parts too (`live`, `live_updates`, `live_cuts`, `live_eight`; `test/live.sh`). `test/live` plays
+everybody around the server: the website with its own database, Cloudflare, Supabase, WhatsApp, Apple, Google and GitHub, and
+twelve people who write all the time. Afterwards every message has to be there once, in both databases. They go through the
+installer with everything that it refuses, the move, restarts, copies, the way back, newer versions (a good one, one that
+cannot be made, one that does not start), and moves that are cut off at a random moment by the power, the network, a killed
+program, either database or Cloudflare.

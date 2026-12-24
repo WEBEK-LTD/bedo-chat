@@ -146,7 +146,8 @@ The site `bedochat` (`https://bedochat.netlify.app`) is the whole of Bedo Chat. 
 | Functions → Region | **Asia Pacific (Sydney)**, next to the Supabase project (Netlify Pro). It applies to the Next.js server function that runs the API |
 
 `apps/web/netlify.toml` (and its byte-identical copy `apps/admin/netlify.toml`) sets the build command
-`pnpm turbo run build --filter=@bedo/web`, `publish = "apps/web/.next"`, `NODE_VERSION = "24"`,
+`pnpm turbo run build --filter=@bedo/web && node scripts/wait-for-server.mjs` (its second part does nothing before the site
+works on the owner's server, D-76), `publish = "apps/web/.next"`, `NODE_VERSION = "24"`,
 `NEXT_PUBLIC_STORAGE_ORIGIN = "https://cspnnzoyuyxjiyhwzgqj.supabase.co"` (public: the pages' Content-Security-Policy
 allows profile pictures and the realtime WebSocket from this exact origin only, D-31, D-36) and the Admin Dashboard's
 security headers. No API address is configured anywhere: both apps call `/api` on the site itself.
@@ -184,9 +185,15 @@ instance may ever have; a request normally uses one, closed after the response, 
 `WAABEK_API_KEY` must not be set: the API refuses to start with it (D-32); the key is set from the Admin Dashboard
 (section 4a the first time, then *OTP / WhatsApp*).
 
-`BEDO_API_ORIGIN` is **not set today** and is not a variable for this list: it belongs into both `netlify.toml` files on
-the day when the API moves to the owner's server (D-74). A build with it passes `/api` on to that address and does not
-contain the API.
+`BEDO_API_ORIGIN` is not a variable for this list: it is a line in both `netlify.toml` files, the address through which the
+site finds the owner's server (D-74, D-76). The site asks there only while its own database is closed, so before the move the
+line changes nothing. `BEDO_API_EDGE = "yes"`, a second line for some days after the move, lets Netlify's edge go to the
+server first.
+
+**After the move to the owner's server (D-76)** the server works with its own copy of these values and does not hear of a
+change here. Change a key in both places: here, and on the server with `bedo-live key NAME`, which asks for the new value,
+tries it and keeps the old one if it does not work. `ACCESS_TOKEN_SECRET`, `ADMIN_TOTP_KEY` and `SETTINGS_ENCRYPTION_KEY`
+stay as they are for good. `DATABASE_URL` here stays the one of the old database, which goes on as a reserve.
 
 **Previews.** Every deploy of the site runs the API. Do not open pull requests or branch deploys against this site
 while the variables apply to all deploy contexts: a preview would be a second, unreviewed API on the production
@@ -444,3 +451,10 @@ accepts the certificate of bedochat.com.
 **Trying the whole site there (D-73).** `bedo-api trial` runs the site's API on that server, on a copy of the newest copy,
 checks it with every account and makes a link for a phone when it is asked to. It can reach neither the live site's database
 nor anybody's phone, and leaves nothing behind: [the README](../deploy/server/README.md#try-the-whole-site-on-this-server).
+
+**The site itself there (D-76).** In this order: the site has the version that knows of a server; the SQL Editor of the live
+database has run [`docs/owner-sql/site-move-functions.sql`](owner-sql/site-move-functions.sql) (functions only, nothing
+existing is changed); the installer's line on the server, which ends with `READY`; then `bedo-live move`, on any day, and
+`bedo-live back` if the site should go back. Pages, address and apps stay as they are. What each step does, asks for and
+touches, and what to do if the server is ever lost:
+[the README](../deploy/server/README.md#the-site-itself-on-this-server).

@@ -21,7 +21,7 @@ history. The whole system is one Netlify site plus Supabase: the API runs inside
 
 | Path | What it is |
 | --- | --- |
-| `apps/api` | NestJS 12 API on Fastify 5, run inside the website (D-36: `src/serverless.ts`, no port) or, on a server of the owner's, as a program of its own (D-73: `src/server`): accounts, admin, messaging, realtime signals, WhatsApp (Waabek) and Web Push delivery, hourly housekeeping, OpenAPI document |
+| `apps/api` | NestJS 12 API on Fastify 5, run inside the website (D-36: `src/serverless.ts`, no port) or, on a server of the owner's, as a program of its own (D-73, D-76: `src/server`): accounts, admin, messaging, realtime signals, WhatsApp (Waabek) and Web Push delivery, hourly housekeeping, OpenAPI document |
 | `apps/web` | Next.js 16 website: the user app with exactly two pages, `/login` and `/` (chat interface), and the route `/api/[[...path]]` that serves the API |
 | `apps/admin` | Next.js 16 Admin Dashboard, a separate app; its static export is served by the same site under `/admin` |
 | `apps/android` | Android app (D-53, D-58): shows https://bedochat.com in its own web view, notifications through Firebase; built by `.github/workflows/apps.yml` |
@@ -33,7 +33,7 @@ history. The whole system is one Netlify site plus Supabase: the API runs inside
 | `packages/e2e` | Browser tests of the built site (web app, Admin Dashboard and API) against real Postgres (`pnpm e2e`) |
 | `supabase/migrations` | SQL migrations (Supabase file naming), applied by `@bedo/db` |
 | `scripts` | Repository checks: allowed web routes, client-bundle secret guard, one-site and CSP tests |
-| `deploy/server` | A PostgreSQL on a server of the owner's own and checked copies of the live database, photos and files in it (D-71, D-72); `api`: the whole site on that server, as a trial on a copy (D-73) |
+| `deploy/server` | A PostgreSQL on a server of the owner's own and checked copies of the live database, photos and files in it (D-71, D-72); `api`: the whole site on that server, as a trial on a copy (D-73); `live`: the site itself there, with one command to move it and one to bring it back (D-76) |
 | `docs` | Decision log, phase reports, the deployment guide and the apps guide (`docs/APPS.md`) |
 
 ## Prerequisites
