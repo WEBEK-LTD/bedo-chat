@@ -8,7 +8,7 @@ import { codeOfKey, encryptWaabekApiKey, sealFor } from '@bedo/server-crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { encryptSecret } from '../src/admin/totp.js';
 import { checkOutside } from '../src/server/checks.js';
-import { askForKeys } from '../src/server/keys.js';
+import { askForKeys, withNewValues } from '../src/server/keys.js';
 import { askSite, type SiteAnswer } from '../src/server/site.js';
 
 const KEYS = {
@@ -17,6 +17,37 @@ const KEYS = {
   ADMIN_TOTP_KEY: randomBytes(32).toString('base64'),
   SETTINGS_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
 };
+
+describe("one of the site's keys gets another value on the server (D-76)", () => {
+  it('takes one that the program can start with, and leaves the others as they are', () => {
+    const other = 'another-otp-secret-0123456789-0123456789';
+    expect(withNewValues(KEYS, { OTP_HMAC_SECRET: `${other}\n` })).toEqual({ ...KEYS, OTP_HMAC_SECRET: other });
+    // Two that belong together, at once.
+    const supabase = { SUPABASE_URL: 'https://abc.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-role' };
+    expect(withNewValues(KEYS, supabase)).toEqual({ ...KEYS, ...supabase });
+    expect(() => withNewValues(KEYS, { SUPABASE_URL: supabase.SUPABASE_URL })).toThrow(/SUPABASE_SERVICE_ROLE_KEY/);
+  });
+
+  it('says what is wrong with one, and never what is in it', () => {
+    const wrong = (values: Record<string, string>) => {
+      try {
+        withNewValues(KEYS, values);
+      } catch (error) {
+        const { message } = error as Error;
+        for (const value of [...Object.values(values), ...Object.values(KEYS)]) if (value.trim()) expect(message).not.toContain(value);
+        return message;
+      }
+      throw new Error('it was taken');
+    };
+    expect(wrong({ OTP_HMAC_SECRET: 'too-short' })).toContain('OTP_HMAC_SECRET');
+    expect(wrong({ FCM_SERVICE_ACCOUNT: ' \n' })).toBe('The new value of FCM_SERVICE_ACCOUNT is empty');
+    expect(wrong({ DATABASE_URL: 'postgresql://x@elsewhere/x' })).toMatch(/^The site has no key with the name DATABASE_URL\. It has: .*FCM_SERVICE_ACCOUNT/);
+    expect(wrong({ WAABEK_API_KEY: 'a-key-that-belongs-into-the-dashboard' })).toContain('set the Waabek API key from the Admin Dashboard');
+    for (const name of ['ADMIN_TOTP_KEY', 'SETTINGS_ENCRYPTION_KEY', 'ACCESS_TOKEN_SECRET']) {
+      expect(wrong({ [name]: randomBytes(32).toString('base64') })).toBe(`${name} has to stay as it is: with another one nobody could use the site`);
+    }
+  });
+});
 
 describe("the server asks for the site's keys (D-76)", () => {
   const said: string[] = [];

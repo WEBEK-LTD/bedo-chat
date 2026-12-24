@@ -267,6 +267,9 @@ const PLACE_ENV_NAMES: ReadonlySet<string> = new Set<keyof ApiEnv>([
   'HEALTH_CHECK_TIMEOUT_MS',
 ]);
 
+/** D-76: the names of the site's own keys and addresses. */
+export const SITE_KEY_NAMES: readonly string[] = Object.keys(apiEnvSchema.shape).filter((name) => !PLACE_ENV_NAMES.has(name));
+
 /** D-76: the site's own keys and addresses, by name, as texts from which another place reads the same. */
 export function siteKeys(env: ApiEnv): Record<string, string> {
   return Object.fromEntries(Object.entries(env).flatMap(([name, value]) => (value === undefined || PLACE_ENV_NAMES.has(name) ? [] : [[name, String(value)]])));

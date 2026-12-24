@@ -7,7 +7,8 @@
 #   bedo-live back      the site goes back to the old database, with everything that was written here
 #
 #   bedo-live update    brings the site's newest program now (it looks for one by itself every minute)
-#   bedo-live keys      gets the site's keys again, after one of them was changed
+#   bedo-live keys      gets the site's keys from the website again, as long as the site does not work here
+#   bedo-live key NAME  gives one of them another value here, or several that belong together
 #   bedo-live link      makes the way from the website to this server again
 #   bedo-live remove    takes all of this away from the server, as long as the site does not work here
 #
@@ -137,23 +138,67 @@ status() {
 
 # --- what it needs -----------------------------------------------------------------------------------------------------
 
+NEW_KEYS=$CONFIG/keys.new
+write_keys() { # write_keys <program>: what it writes, with this standard input, is the new file. Only the site's program can read it
+  rm -f "$NEW_KEYS"
+  if ! (umask 077 && as_program bedo-live-keys "$CURRENT" "$1" > "$NEW_KEYS"); then rm -f "$NEW_KEYS"; return 1; fi
+  chown bedo-live:bedo-live "$NEW_KEYS"
+  chmod 0400 "$NEW_KEYS"
+}
+use_new_keys() { # they take the place of the ones that are here. When the program does not start with them, those come back
+  [ ! -e "$CONFIG/keys.json" ] || cp -p "$CONFIG/keys.json" "$CONFIG/keys.before"
+  mv "$NEW_KEYS" "$CONFIG/keys.json"
+  if systemctl is-active --quiet "${PROGRAMS[@]}" && ! one_by_one "${PROGRAMS[@]}"; then
+    journalctl -u "${PROGRAMS[0]}" -n 10 --no-pager -o cat >&2 || true
+    if [ -e "$CONFIG/keys.before" ]; then
+      mv "$CONFIG/keys.before" "$CONFIG/keys.json"
+      one_by_one "${PROGRAMS[@]}" || true
+    fi
+    stop 'the program does not start with these keys; the lines above say why. It goes on with the ones before.'
+  fi
+  rm -f "$CONFIG/keys.before"
+}
+
 keys() {
-  local new=$CONFIG/keys.new
   only_one_or_stop
+  # The website asks this server then, which has no others than these.
+  ! { [ -s "$CONFIG/keys.json" ] && works_here; } || stop 'the site works on this server, with the keys that are here. To give one of them another value: bedo-live key NAME'
   [ -s /etc/bedo-db/site.token ] || stop 'this server is not connected with the Admin Dashboard yet (Server copies -> Connect a server).'
-  rm -f "$new"
   # Root opens the two files; the program gets them open, and can enter neither of the two folders.
-  if ! (umask 077 && as_program bedo-live-keys "$CURRENT" keys-main.js < /etc/bedo-db/site.token > "$new"); then
-    rm -f "$new"
-    exit 1
-  fi
-  chown bedo-live:bedo-live "$new"
-  chmod 0400 "$new"
-  mv "$new" "$CONFIG/keys.json"
+  write_keys keys-main.js < /etc/bedo-db/site.token || exit 1
+  use_new_keys
   echo "  The site's keys are here. Only its program can read them."
-  if systemctl is-active --quiet "${PROGRAMS[@]}"; then
-    one_by_one "${PROGRAMS[@]}" || stop 'the program does not start with these keys: journalctl -u bedo-live@1 -n 30'
+}
+
+key() { # key <names>
+  local name value several values=()
+  [ $# -gt 0 ] || stop 'which one? For example: bedo-live key FCM_SERVICE_ACCOUNT'
+  only_one_or_stop
+  [ -s "$CONFIG/keys.json" ] || stop "the site's keys are not here yet: bedo-live keys"
+  echo '  Paste the new value and press Enter, or type the path of a file that has it. What you paste is not shown.'
+  for name in "$@"; do
+    printf '  %s: ' "$name"
+    IFS= read -rs value || true
+    echo
+    # Several lines come at once when they are pasted. None of them may be left for the terminal, which would run it.
+    several=''
+    while IFS= read -rs -t 0.3 _; do several=yes; done
+    if [ -n "$several" ]; then
+      IFS= read -rs -t 0.3 -n 100000 _ || true
+      stop 'that has several lines, and nothing was changed. Put it into a file, and type the path of that file here.'
+    fi
+    if [[ $value = /* ]] && [ -f "$value" ]; then value=$(< "$value"); fi
+    [ -n "$value" ] || stop 'nothing came, and nothing was changed.'
+    values+=("$name" "$value")
+  done
+  write_keys key-main.js < <(printf '%s\0' "${values[@]}") || stop 'nothing was changed.'
+  step "Trying the site's keys, with what is new"
+  if ! encrypted_values | as_program bedo-live-checks "$CURRENT" checks-main.js "$NEW_KEYS"; then
+    rm -f "$NEW_KEYS"
+    stop 'they do not work like this, so nothing was changed.'
   fi
+  use_new_keys
+  printf '\nThe site works with the new value on this server. Change it at Netlify too, so that it is right there as well.\n'
 }
 
 link() { # a tunnel of Cloudflare's: this server calls Cloudflare, and what comes for $LINK_HOST is led here through that call
@@ -252,6 +297,7 @@ case ${1:-} in
     . "$SHARE/update.sh"
     update "${2:-}" ;;
   keys) keys ;;
+  key) shift; key "$@" ;;
   link) link ;;
   remove) remove ;;
   *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; exit 2 ;;

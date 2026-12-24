@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiEnvSchema, loadEnv } from '@bedo/config';
+import { apiEnvSchema, loadEnv, SITE_KEY_NAMES } from '@bedo/config';
 import { copyServerKeysResponseSchema, SERVER_COPY_RULES, SERVER_KEYS_PURPOSE } from '@bedo/contracts';
 import { codeOfKey, newSealingKey } from '@bedo/server-crypto';
 import type { SiteAnswer } from './site.js';
@@ -32,7 +32,7 @@ export async function askForKeys({ ask, site, say, pollMs = 3_000, patienceMs = 
     if (answer?.status === 200) {
       answered = Date.now();
       const said = copyServerKeysResponseSchema.parse(JSON.parse(answer.body));
-      if (said.state === 'sealed') return complete(open(said.keys, SERVER_KEYS_PURPOSE).toString('utf8'));
+      if (said.state === 'sealed') return complete(JSON.parse(open(said.keys, SERVER_KEYS_PURPOSE).toString('utf8')) as Record<string, string>);
       if (said.state === 'refused') throw new Error('The answer in the dashboard was no, and nothing was sent.');
       if (!shown) {
         shown = true;
@@ -50,9 +50,21 @@ export async function askForKeys({ ask, site, say, pollMs = 3_000, patienceMs = 
   }
 }
 
+/** What is encrypted in the database can be read only with the first two, and the website only knows this server by the third. */
+const FIXED: ReadonlySet<string> = new Set(['ADMIN_TOTP_KEY', 'SETTINGS_ENCRYPTION_KEY', 'ACCESS_TOKEN_SECRET']);
+
+/** D-76: the site's keys with other values for some of them. Says what is wrong with one, and never what is in it. */
+export function withNewValues(keys: Record<string, string>, values: Record<string, string>): Record<string, string> {
+  for (const [name, value] of Object.entries(values)) {
+    if (!SITE_KEY_NAMES.includes(name)) throw new Error(`The site has no key with the name ${name}. It has: ${SITE_KEY_NAMES.filter((known) => !FIXED.has(known)).join(', ')}`);
+    if (FIXED.has(name)) throw new Error(`${name} has to stay as it is: with another one nobody could use the site`);
+    if (!value.trim()) throw new Error(`The new value of ${name} is empty`);
+  }
+  return complete({ ...keys, ...Object.fromEntries(Object.entries(values).map(([name, value]) => [name, value.trim()])) });
+}
+
 /** Only keys that the program on this server can really start with. */
-function complete(text: string): Record<string, string> {
-  const keys = JSON.parse(text) as Record<string, string>;
+function complete(keys: Record<string, string>): Record<string, string> {
   loadEnv(apiEnvSchema, { ...keys, DATABASE_URL: 'postgresql://nobody@localhost/none' });
   return keys;
 }
