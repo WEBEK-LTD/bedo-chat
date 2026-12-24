@@ -204,7 +204,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
   it('looks at everything that a move needs, and closes nothing', async () => {
     await write('while it looks');
     await keeper({ restMs: 60_000 }).check();
-    expect(said).toEqual(['The site finds this server', "Both databases are made in the same way, and this server's database has everything"]);
+    expect(said).toEqual(['The site finds this server, 30 times out of 30', "Both databases are made in the same way, and this server's database has everything"]);
     await same();
     await pair.own.owner.query('create index one_more on app.users (created_at)');
     try {
@@ -250,9 +250,20 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     await expect(keeper().back()).rejects.toThrow('The site does not work on this server');
   });
 
+  it('moves nothing when only some of the questions of the site get through to the server', async () => {
+    let questions = 0;
+    const why = 'answered with 403 by cloudflare on the way, not by the server';
+    const some = async (): Promise<SiteSays> => ({ site: 'open', ...((questions += 1) % 10 === 0 ? { server: 'away', why } : { server: 'closed' }) });
+    await expect(keeper({ askSite: some }).move()).rejects.toThrow(`NOT moved: The site reached this server only 27 of 30 times: ${why}. The site goes on as before.`);
+    questions = 0;
+    await expect(keeper({ askSite: async () => ((questions += 1) === 9 ? null : { site: 'open', server: 'closed' }) }).move()).rejects.toThrow('NOT moved: The site reached this server only 29 of 30 times: it did not answer in time. The site goes on as before.');
+    expect((await pair.old.owner.query('select state, turn from bedo_move.state()')).rows[0]).toEqual({ state: 'open', turn: null });
+    expect(programSays()).toBe('closed');
+  });
+
   it('is back at once when the site loses the way to the server in the last moment', async () => {
-    const answers: Array<SiteSays | null> = [{ site: 'open', server: 'closed' }, { site: 'open', server: 'away' }];
-    await expect(keeper({ askSite: async () => answers.shift() ?? null }).move()).rejects.toThrow('NOT moved: the site lost the way to this server. The site goes on with the old database, as before.');
+    const lost = async (): Promise<SiteSays> => ({ site: 'open', server: programSays() === 'moving' ? 'away' : 'closed' });
+    await expect(keeper({ askSite: lost }).move()).rejects.toThrow('NOT moved: the site lost the way to this server. The site goes on with the old database, as before.');
     expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
   });
 
@@ -294,7 +305,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     expect(await has('own', 'just before')).toBe(true);
     expect(said).toEqual([
       '1/5 Looking at both databases, and at the way from the site to this server',
-      'The site finds this server',
+      'The site finds this server, 30 times out of 30',
       "Both databases are made in the same way, and this server's database has everything",
       "2/5 Bringing this server's database up to date, while the site goes on",
       expect.stringMatching(/^\d+ rows, \d+ of them were new or changed$/),
@@ -498,6 +509,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
 
   it('understands only the site itself', () => {
     expect(siteSaysIn('{"site":"open","server":"closed","milliseconds":3}')).toEqual({ site: 'open', server: 'closed' });
+    expect(siteSaysIn('{"site":"open","server":"away","why":"TimeoutError","milliseconds":3}')).toEqual({ site: 'open', server: 'away', why: 'TimeoutError' });
     for (const text of ['<!doctype html>', '{}', '', '{"error":{"code":"NOT_FOUND"}}']) expect(siteSaysIn(text), text).toBeNull();
     writeFileSync(path.join(folder, 'report.json'), 'half of i');
     expect(report()).toBeNull();

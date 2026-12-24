@@ -20,6 +20,8 @@ import { type ApiHandler, CLIENT_IP_HEADER, errorResponse } from '../serverless.
 export const FRONT_HEADER = 'x-bedo-front';
 /** The address from which the visitor reached the front. */
 export const FRONT_ADDRESS_HEADER = 'x-bedo-address';
+/** What the visitor's browser calls itself, or nothing: on the way here the User-Agent header is the front's own. */
+export const FRONT_AGENT_HEADER = 'x-bedo-agent';
 /** The site the browser is on, such as https://bedochat.com: on the way here the Host header names this program instead. */
 export const FRONT_SITE_HEADER = 'x-bedo-site';
 /** What Cloudflare told the front about the visitor (D-69); on the way here the header of that name is about the front. */
@@ -44,7 +46,7 @@ export function frontProof(accessTokenSecret: string): string {
 }
 
 /** Headers in which something on the way here names an address, a host or a scheme. */
-const ROUTE_HEADERS = /^(?:x-bedo-(?:front|address|site|cloudflare-visitor)|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*)$/;
+const ROUTE_HEADERS = /^(?:x-bedo-(?:front|address|site|agent|cloudflare-visitor)|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*)$/;
 
 /** Tunnels keep a connection that nobody uses for 90 seconds; this side must not be the one that closes it. */
 const KEEP_ALIVE_MS = 120_000;
@@ -100,6 +102,10 @@ function websiteRequest(incoming: IncomingMessage, body: Buffer): Request {
   }
   const site = new URL(one(incoming.headers[FRONT_SITE_HEADER]) ?? `https://${incoming.headers.host ?? 'localhost'}`);
   headers.set('host', site.host);
+  // The front of the trial says nothing about it, and leaves the browser's own header as it is.
+  const agent = one(incoming.headers[FRONT_AGENT_HEADER]);
+  if (agent) headers.set('user-agent', agent);
+  else if (agent === '') headers.delete('user-agent');
   const address = one(incoming.headers[FRONT_ADDRESS_HEADER]);
   if (address) headers.set(CLIENT_IP_HEADER, address);
   const behindCloudflare = one(incoming.headers[FRONT_CLOUDFLARE_HEADER]);

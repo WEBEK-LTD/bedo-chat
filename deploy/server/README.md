@@ -159,6 +159,9 @@ It asks for two things on the way, once:
 - **The way from the website.** The window shows a link. Open it where you are signed in to Cloudflare, choose the site's
   domain and press **Authorize**. `api.bedochat.com` leads to this server then, through a call that the server makes to
   Cloudflare. No port is opened. A new address can take up to half an hour until it is known everywhere; the installer waits.
+  Cloudflare looks at every request on this way. If the check says that it takes the site for a robot, turn **Bot Fight
+  Mode** off in its dashboard, under **Security**. That, and "Under Attack", have to stay off for this domain as long as the
+  site works here.
 
 It ends with `READY`. If it stops before that, it says why, and the same line goes on from there. Then:
 

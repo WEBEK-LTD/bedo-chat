@@ -8,7 +8,7 @@
 //
 // Files: it reads authorized (the owner pressed Authorize), not-authorized, other-entry (the name has another record),
 // name-takes (seconds until a new name is known everywhere), no-tunnels (nobody gets through to port 7844; those that are
-// open are cut). It writes connections.log.
+// open are cut), robots (it takes the website for a robot once in so many requests). It writes connections.log.
 import { randomBytes, randomUUID } from 'node:crypto';
 import http2 from 'node:http2';
 import net from 'node:net';
@@ -25,6 +25,7 @@ export function cloudflare({ there, read, note }) {
   /** name -> { tunnel, from } */
   const records = new Map();
   let turn = 0;
+  let visits = 0;
 
   const answers = async (request, response) => {
     const chunks = [];
@@ -62,6 +63,11 @@ export function cloudflare({ there, read, note }) {
       request.resume();
       response.writeHead(status, { 'content-type': 'text/plain', ...MARKS() }).end(`error code: ${code}`);
     };
+    visits += 1;
+    if (there('robots') && visits % Number(read('robots')) === 0) {
+      request.resume();
+      return response.writeHead(403, { 'content-type': 'text/html; charset=UTF-8', ...MARKS(), 'cf-mitigated': 'challenge' }).end('<!DOCTYPE html><title>Just a moment...</title>');
+    }
     const record = records.get(name);
     if (!record || Date.now() < record.from) return refuse(530, 1016);
     const open = [...tunnels.get(record.tunnel).connectors].filter(({ leaving, session }) => !leaving && !session.closed && !session.destroyed);

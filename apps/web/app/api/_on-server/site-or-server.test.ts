@@ -127,7 +127,7 @@ describe('the site or the server (D-76)', () => {
       expect(response.headers.get('cache-control')).toBe('no-store');
       const [url, init] = asked.mock.calls[0]!;
       expect(url).toBe('https://api.bedochat.test/api/health/live');
-      expect(Object.keys(Object.fromEntries(init.headers as Headers)).sort()).toEqual(['x-bedo-address', 'x-bedo-front', 'x-bedo-site']);
+      expect(Object.keys(Object.fromEntries(init.headers as Headers)).sort()).toEqual(['user-agent', 'x-bedo-address', 'x-bedo-agent', 'x-bedo-front', 'x-bedo-site']);
       expect(Object.keys(Object.fromEntries(site.mock.calls[0]![0].headers)).sort()).toEqual(['host', 'x-nf-client-connection-ip']);
       expect([site.mock.calls.length, asked.mock.calls.length]).toEqual([1, 1]);
       return (await response.json()) as unknown;

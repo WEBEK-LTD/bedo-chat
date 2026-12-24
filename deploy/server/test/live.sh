@@ -145,7 +145,7 @@ END
 # --- the parts ---------------------------------------------------------------------------------------------------------
 
 part_live() {
-  local code copy first other photos secret took
+  local code copy first other photos said secret took
   live_world
   server 9
   docker cp -q "$HERE/window.py" "$SERVER:/root/window.py"
@@ -228,6 +228,11 @@ part_live() {
   echo google > "$SITE/refuses"
   check 'a key that is not accepted: there is no move' says 'something above is not right yet, so the site was not moved' on bedo-live move
   rm "$SITE/refuses"
+  echo 10 > "$SITE/robots"
+  said=$(on bedo-live move 2>&1 || true)
+  rm "$SITE/robots"
+  check 'Cloudflare holds up one request in ten: there is no move' says 'something above is not right yet, so the site was not moved' echo "$said"
+  check 'and it says what to do' says 'Bot Fight Mode has to be off' echo "$said"
   check 'nobody at the keyboard: there is no move' says 'Nothing was moved.' on bedo-live move
   ask_and_answer no no bedo-live move
   check 'a no: there is no move' ended no 1
@@ -251,6 +256,7 @@ part_live() {
   check 'nothing is wrong' is "$(on bedo-live status | grep -c 'NOT WELL')" 0
   check 'it cannot move twice' says 'the site works on this server already' on bedo-live move
   check 'the way in works: a code by WhatsApp from this server' is "$(sign_in +201000000001)" 200
+  check 'the device is known by its own name' says 'curl/' own -c 'select user_agent from app.sessions order by created_at desc limit 1'
   check 'the dashboard works, and still knows the server' says '"name":"host.example.test"' admin show
   photos=$(old -c 'select count(*) from storage.objects')
   check 'it says that the site works here, and counts the photos and files, which stayed where they were' dashboard_counts "$photos"

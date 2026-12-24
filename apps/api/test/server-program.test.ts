@@ -7,7 +7,7 @@ import { EnvValidationError } from '@bedo/config';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { BODY_LIMIT_BYTES } from '../src/app.js';
 import { type ApiHandler, clientIp } from '../src/serverless.js';
-import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions, type ServerState, UPDATES_HEADER } from '../src/server/program.js';
+import { createProgram, FRONT_ADDRESS_HEADER, FRONT_AGENT_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions, type ServerState, UPDATES_HEADER } from '../src/server/program.js';
 import { listeningPlace } from '../src/server/run.js';
 import { serverSettings } from '../src/server/settings.js';
 import { stateIn, updatesIn } from '../src/server/state.js';
@@ -122,6 +122,20 @@ describe('the API as a program of its own (D-73)', () => {
     expect(clientIp(seen[2]!)).toBe('198.51.100.4');
     await ask('/api', { headers: { ...lies, [FRONT_ADDRESS_HEADER]: '203.0.113.7', [FRONT_CLOUDFLARE_HEADER]: '198.51.100.4' } });
     expect(clientIp(seen[3]!)).toBe('203.0.113.7');
+  });
+
+  it('knows the browser by what the front says about it, and not by what the front calls itself', async () => {
+    const seen: Array<string | null> = [];
+    await start(async (request) => {
+      seen.push(request.headers.get('user-agent'));
+      expect(request.headers.has(FRONT_AGENT_HEADER)).toBe(false);
+      return json({});
+    });
+    await ask('/api', { headers: { 'user-agent': 'the front', [FRONT_AGENT_HEADER]: 'A phone' } });
+    await ask('/api', { headers: { 'user-agent': 'the front', [FRONT_AGENT_HEADER]: '' } });
+    // The trial's front passes the browser's own one on.
+    await ask('/api', { headers: { 'user-agent': 'A phone' } });
+    expect(seen).toEqual(['A phone', null, 'A phone']);
   });
 
   it('gives every cookie its own header, and no body where there is none', async () => {

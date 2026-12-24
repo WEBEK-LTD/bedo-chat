@@ -72,7 +72,8 @@ test('it hands on what the browser asks, with the proof and what the server has 
     authorization: 'Bearer x',
     origin: 'https://bedochat.com',
     'x-bedo-csrf': '1',
-    'user-agent': 'A phone',
+    'user-agent': 'Mozilla/5.0 (compatible; bedo-website)',
+    'x-bedo-agent': 'A phone',
     'accept-language': 'ar',
   })) {
     assert.equal(seen[0].headers[name], value, name);
@@ -166,7 +167,7 @@ test('an answer that is not the program\'s own is "temporarily unavailable" and 
   }
   assert.equal(seen.length, pages.length, 'nothing is sent twice');
   assert.match(said(), /GET \/api\/v1\/me was answered with 530 by cloudflare on the way/);
-  assert.match(said(), /403 by cloudflare on the way, not by the server \(Cloudflare holds the site for a robot\)/);
+  assert.match(said(), /403 by cloudflare on the way, not by the server \(Cloudflare takes the site for a robot: .*Bot Fight Mode has to be off\)/);
   assert.ok(!said().includes('hidden'), 'what is behind the question mark is not written down');
 });
 

@@ -17,12 +17,14 @@ import { stateIn } from './state.js';
 export interface SiteSays {
   site: 'open' | 'closed' | 'away';
   server: 'open' | 'moving' | 'closed' | 'away';
+  /** away: what came instead of an answer of the server. */
+  why?: string;
 }
 
 export function siteSaysIn(text: string): SiteSays | null {
   try {
-    const { site, server } = JSON.parse(text) as Partial<SiteSays>;
-    return site && server ? { site, server } : null;
+    const { site, server, why } = JSON.parse(text) as Partial<SiteSays>;
+    return site && server ? { site, server, ...(why ? { why } : {}) } : null;
   } catch {
     return null; // a page, or something on the way
   }
@@ -61,6 +63,11 @@ export interface KeeperOptions {
 /** Changes that one round may leave to the short stop. */
 const FEW_CHANGES = 300;
 const MOST_ROUNDS = 5;
+/**
+ * Before the site moves it has to reach this server so often, all at once. Cloudflare is on that way and looks at every
+ * request on its own: what it let through once, it can hold up when it comes from another of Netlify's many addresses.
+ */
+const MANY = 30;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const words = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 500);
@@ -102,9 +109,12 @@ export class Keeper {
     if ((await this.where()) !== old) throw new Error('The site works on this server already, or it is not known where it works: bedo-live status');
     const says = await this.options.askSite();
     if (!says) throw new Error('The site does not say how it finds this server. Is its newest version online?');
-    if (says.server === 'away') throw new Error('The site does not reach this server');
+    if (says.server === 'away') throw new Error(`The site does not reach this server${says.why ? `: ${says.why}` : ''}`);
     if (says.site !== 'open' || says.server !== 'closed') throw new Error(`The site says that its database is ${says.site} and this server ${says.server}`);
-    this.say('  The site finds this server');
+    const many = await Promise.all(Array.from({ length: MANY }, () => this.options.askSite()));
+    const lost = many.filter((one) => one?.server !== 'closed');
+    if (lost.length > 0) throw new Error(`The site reached this server only ${MANY - lost.length} of ${MANY} times: ${lost.find((one) => one?.why)?.why ?? 'it did not answer in time'}`);
+    this.say(`  The site finds this server, ${MANY} times out of ${MANY}`);
     await this.update(old, own);
     const [one, other] = await Promise.all([old.describe(compare), own.describe(compare)]);
     // People go on writing, so the rows are not compared before the site stands still.

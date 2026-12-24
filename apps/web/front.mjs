@@ -21,6 +21,12 @@ const FRONT_PURPOSE = 'bedo website front v1';
 const PROGRAM_HEADER = 'x-bedo-program';
 /** On its answer about its health: which version of the program it is, and which one is the newest (D-76). */
 const UPDATES_HEADER = 'x-bedo-updates';
+/**
+ * What every request to the server calls itself; what the visitor's browser calls itself goes there beside it. Cloudflare,
+ * which is on the way, looks at every request, and one with a browser's name that no browser sends looks like a lie to it.
+ * With one name it treats a visitor's request as it treats the questions that are asked before the site moves.
+ */
+const FRONT_AGENT = 'Mozilla/5.0 (compatible; bedo-website)';
 /** On a request that the edge hands back to the site: the server was asked already. */
 export const HANDED_BACK_HEADER = 'x-bedo-handed-back';
 /** Here the site says which of the two answers: its own API, or the server, as it finds it from where it is. */
@@ -32,9 +38,12 @@ const ANSWER_LIMIT_MS = 35_000;
 /** After the server said that the site does not work with it, the edge asks it again only after this long. */
 const CLOSED_MS = 10_000;
 
-/** Request headers of one connection, and those in which something on the way names an address, a host or a scheme. */
+/**
+ * Request headers of one connection, those in which something on the way names an address, a host or a scheme, and those
+ * that are written here.
+ */
 const NOT_SENT =
-  /^(?:x-bedo-(?:front|address|site|cloudflare-visitor|handed-back)|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*|netlify-.*|via|host|connection|keep-alive|proxy-.*|transfer-encoding|te|trailer|upgrade|expect|content-length|accept-encoding)$/;
+  /^(?:x-bedo-(?:front|address|site|agent|cloudflare-visitor|handed-back)|user-agent|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*|netlify-.*|via|host|connection|keep-alive|proxy-.*|transfer-encoding|te|trailer|upgrade|expect|content-length|accept-encoding)$/;
 /** Response headers of one connection, and those that Cloudflare says about itself: they are not true for this site. */
 const NOT_SHOWN =
   /^(?:x-bedo-(?:program|updates)|connection|keep-alive|proxy-.*|transfer-encoding|trailer|upgrade|content-encoding|content-length|set-cookie|server|via|date|age|alt-svc|nel|report-to|reporting-endpoints|server-timing|speculation-rules|cf-.*|cdn-.*|x-nf-.*)$/;
@@ -134,6 +143,8 @@ export async function passOn(request, body, { origin, secret, address }) {
     if (!NOT_SENT.test(name)) headers.set(name, value);
   });
   headers.set('x-bedo-front', await proofFrom(secret));
+  headers.set('user-agent', FRONT_AGENT);
+  headers.set('x-bedo-agent', request.headers.get('user-agent') ?? '');
   headers.set('x-bedo-site', `${url.protocol}//${request.headers.get('host') ?? url.host}`);
   if (address) headers.set('x-bedo-address', address);
   const behindCloudflare = request.headers.get('cf-connecting-ip');
@@ -151,7 +162,7 @@ export async function passOn(request, body, { origin, secret, address }) {
   }
   const state = answer.headers.get(PROGRAM_HEADER);
   if (state !== 'open' && state !== 'moving' && state !== 'closed') {
-    const why = `answered with ${answer.status} by ${answer.headers.get('server') ?? 'something'} on the way, not by the server${answer.headers.has('cf-mitigated') ? ' (Cloudflare holds the site for a robot)' : ''}`;
+    const why = `answered with ${answer.status} by ${answer.headers.get('server') ?? 'something'} on the way, not by the server${answer.headers.has('cf-mitigated') ? ' (Cloudflare takes the site for a robot: in its dashboard, under Security, Bot Fight Mode has to be off)' : ''}`;
     console.error(`The API: ${what} was ${why}`);
     await answer.body?.cancel().catch(() => undefined);
     return { state: 'away', response: unavailable(), why };
