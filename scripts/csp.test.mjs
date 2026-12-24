@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ADMIN_CSP, INFO_CSP, storageOrigin, THEME_SCRIPT, WEB_HEADERS, webCsp } from '../apps/web/csp.mjs';
+import { ADMIN_CSP, INFO_CSP, READY_PAGE_HEADERS, storageOrigin, THEME_SCRIPT, WEB_HEADERS, webCsp } from '../apps/web/csp.mjs';
 import { externalizeInlineScripts, INLINE_SCRIPT_DIR } from './bundle-admin-into-web.mjs';
 import { headersFor, readSiteRules, resolveStatic } from './netlify-site-rules.mjs';
 
@@ -66,7 +66,7 @@ test("D-75: the web app's pages are files with its policy from both netlify.toml
     assert.match(storage ?? '', /^https:\/\/[a-z]{20}\.supabase\.co$/, file);
     const rules = readSiteRules(new URL(`../${file}`, import.meta.url));
     for (const pathname of ['/', '/index.html', '/login', '/login/', '/login.html']) {
-      assert.deepEqual(headersFor(rules, pathname), { ...WEB_HEADERS, 'Content-Security-Policy': webCsp({ storage, https: true }) }, `${file} ${pathname}`);
+      assert.deepEqual(headersFor(rules, pathname), { ...WEB_HEADERS, ...READY_PAGE_HEADERS, 'Content-Security-Policy': webCsp({ storage, https: true }) }, `${file} ${pathname}`);
     }
   }
   // What the web app's server answers itself has the same headers: next.config.ts takes them from the same place.

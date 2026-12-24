@@ -65,6 +65,17 @@ export const WEB_HEADERS = {
 };
 
 /**
+ * How long the web app's two ready pages (D-75) are kept, in both netlify.toml files. In browsers not at all: one that goes
+ * back to a page that it kept, or a phone that opens a tab again, shows it without asking, and after a publish the scripts
+ * that it names are gone. It would stay at "Loading…". The second line is for Netlify alone, which keeps the files in every
+ * city until the next publish. It says what Netlify does with a file by itself, so that the first line changes nothing there.
+ */
+export const READY_PAGE_HEADERS = {
+  'Cache-Control': 'no-store',
+  'Netlify-CDN-Cache-Control': 'public, s-maxage=31536000, must-revalidate',
+};
+
+/**
  * The student web app's policy.
  * @param {{ storage?: string, dev?: boolean, https?: boolean }} [options]
  * @returns {string}

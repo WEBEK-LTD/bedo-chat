@@ -265,6 +265,19 @@ describe.runIf(enabled)('one site: /, /login, /admin, /admin/login, /api (D-36)'
     expect(pages).toEqual(['/login', '/']);
   });
 
+  it('D-75: going back to a page asks the site for it anew: after a publish, the scripts of a page that was kept are gone', async () => {
+    const { page } = await newContext();
+    for (const [address, there] of [['/login', () => page.getByLabel('Phone number')], ['/', () => page.getByLabel('Phone number')]] as const) {
+      await page.goto(`${WEB_URL}${address}`);
+      await there().waitFor();
+      await page.goto(`${WEB_URL}/privacy`);
+      await page.goBack();
+      await there().waitFor();
+      const { type, transferSize } = await page.evaluate(() => performance.getEntriesByType('navigation')[0]!.toJSON() as PerformanceNavigationTiming);
+      expect({ address, type, fromTheSite: transferSize > 0 }).toEqual({ address, type: 'back_forward', fromTheSite: true });
+    }
+  });
+
   it('signs an admin in on /admin/login, keeps the dashboard at /admin across reloads, and signs out', async () => {
     const secret = await createAdmin(stack, ADMIN, 'Single Domain Admin', 'super_admin');
     const { context, page } = await newContext();

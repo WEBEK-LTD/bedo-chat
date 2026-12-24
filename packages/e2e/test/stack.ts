@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process';
-import { createReadStream, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createCipheriv, createHash, createHmac, randomBytes, X509Certificate } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -467,10 +467,11 @@ export function startNetlifySite(port: number, nextOrigin: string, edge: { secre
     }
     const file = request.method === 'GET' || request.method === 'HEAD' ? resolveStatic(publicDir, url.pathname) : null;
     if (file) {
-      response.writeHead(200, {
-        'content-type': CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream',
-        ...headersFor(rules, url.pathname),
-      });
+      // What Netlify says of a file when nothing else is said: a browser keeps it, and asks whether it is still the same.
+      const headers = new Headers({ 'content-type': CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'public,max-age=0,must-revalidate' });
+      for (const [name, value] of Object.entries(headersFor(rules, url.pathname))) headers.set(name, value);
+      headers.delete('netlify-cdn-cache-control'); // said to Netlify alone
+      response.writeHead(200, Object.fromEntries(headers));
       if (request.method === 'HEAD') response.end();
       else createReadStream(file).pipe(response);
       return;
@@ -558,7 +559,7 @@ export interface Move {
   open(where: Place): Promise<void>;
   /** All of it by the server's own program (apps/api/src/server/keeper-main.ts): whether that worked, and what it said. */
   run(what: 'keep' | 'check' | 'move' | 'back'): Promise<{ worked: boolean; said: string }>;
-  /** What that program found last (report.json, server/report.ts), with something else in it. */
+  /** What that program found last (report.json, server/report.ts), with something else in it, or only that when it did not run. */
   found(change: object): void;
 }
 
@@ -724,7 +725,8 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     },
     found(change) {
       const file = path.join(stateFolder, 'report.json');
-      writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), ...change }));
+      const before = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as object) : {};
+      writeFileSync(file, JSON.stringify({ ...before, ...change }));
     },
   };
 

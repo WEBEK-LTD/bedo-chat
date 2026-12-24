@@ -93,6 +93,8 @@ describe.runIf(enabled)('D-72 server copies in the Admin Dashboard', () => {
       `create schema storage; create table storage.objects (bucket_id text, name text, metadata jsonb);
        insert into storage.objects select 'chat-media', 'photo-' || n, jsonb_build_object('size', 300000) from generate_series(1, 40) n`,
     );
+    // When the API runs on the owner's server (E2E_API), that list is in the other database, and this program looks there.
+    stack.move.found({ files: 40, fileBytes: 12_000_000 });
   });
 
   afterAll(async () => {

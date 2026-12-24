@@ -80,12 +80,16 @@
 
 # D-75: the student web app's two pages are files as well: the last part of its build puts them into public/
 # (scripts/ready-pages.mjs), so they come from the city nearest to the visitor and no program has to answer first.
+# Netlify keeps them there until the next publish, and browsers do not keep them at all: a kept page would ask for scripts
+# that a publish has taken away (READY_PAGE_HEADERS in apps/web/csp.mjs).
 # The policy must equal webCsp() in apps/web/csp.mjs for the Supabase project above, and the other values WEB_HEADERS
 # there (a test checks). What the web app's server still answers itself ("not found") gets the same from next.config.ts.
 [[headers]]
   for = "/"
   [headers.values]
     X-Frame-Options = "DENY"
+    Cache-Control = "no-store"
+    Netlify-CDN-Cache-Control = "public, s-maxage=31536000, must-revalidate"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
@@ -95,6 +99,8 @@
   for = "/index.html"
   [headers.values]
     X-Frame-Options = "DENY"
+    Cache-Control = "no-store"
+    Netlify-CDN-Cache-Control = "public, s-maxage=31536000, must-revalidate"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
@@ -104,6 +110,8 @@
   for = "/login"
   [headers.values]
     X-Frame-Options = "DENY"
+    Cache-Control = "no-store"
+    Netlify-CDN-Cache-Control = "public, s-maxage=31536000, must-revalidate"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
@@ -113,6 +121,8 @@
   for = "/login.html"
   [headers.values]
     X-Frame-Options = "DENY"
+    Cache-Control = "no-store"
+    Netlify-CDN-Cache-Control = "public, s-maxage=31536000, must-revalidate"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
