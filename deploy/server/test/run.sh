@@ -86,7 +86,7 @@ let_in() { # the owner's file, with the lines of this server: the read-only user
 }
 copies() { new -d postgres -c "select string_agg(datname, ' ' order by datname) from pg_database where datname ~ '^bedo_[0-9]{8}_'"; }
 listening() { # the ports that something on the server listens on, and who can reach them
-  on cat /proc/net/tcp /proc/net/tcp6 | node -e '
+  on sh -c 'cat /proc/net/tcp /proc/net/tcp6 2> /dev/null || true' | node -e '
     const lines = require("fs").readFileSync(0, "utf8").split("\n").map((line) => line.trim().split(/\s+/)).filter(([, , , state]) => state === "0A");
     const ports = lines.map(([, local]) => local.split(":")).map(([address, port]) => `${parseInt(port, 16)} ${/^(0100007F|0{24}01000000)$/.test(address) ? "this server" : "everybody"}`);
     console.log([...new Set(ports)].sort().join("\n"))'

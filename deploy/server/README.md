@@ -100,9 +100,10 @@ It takes two or three minutes and ends with a trial. Later ones: `bedo-api trial
    line in this window instead of a WhatsApp, notifications are off, and photos, files and the signals of new messages
    stay in the program.
 3. **The check** uses it as phones do, and says four things: `TALK` (two made-up people sign in, write to each other and
-   send a photo), `PEOPLE` (every account of the copy opens the app and has its groups), `FILES` (every photo and file that
-   the chats and profiles show is there) and `MANY` (200 phones open the app at the same moment, then ten people write as
-   fast as they can). It says how many and how fast, and never what is in anybody's chats. Then the database is made anew.
+   send a photo), `PEOPLE` (every account of the copy opens the app, has its groups and writes a message), `FILES` (every
+   photo and file that the chats and profiles show is there) and `MANY` (200 phones open the app at the same moment, then
+   ten people write as fast as they can). It says how many and how fast, and never what is in anybody's chats. Then the
+   database is made anew.
 4. **A link**, after a yes: `https://<words>.trycloudflare.com/trial/open/<key>`. It shows the pages of the live site with
    the trial behind them. The server calls Cloudflare for it, so no port is opened. Without the key in the link there is
    nothing to see. Only admins, and numbers that have no account yet, can sign in: the codes of students are not shown.
