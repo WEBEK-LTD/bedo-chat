@@ -3,6 +3,7 @@ import type { ApiEnv } from '@bedo/config';
 import { createDb, type Database, type DbHandle } from '@bedo/db/runtime';
 import type { Kysely } from 'kysely';
 import { API_ENV } from '../config/tokens.js';
+import { markDatabaseClosed } from '../runtime/request-scope.js';
 import { RunningRequests } from './running-requests.js';
 
 @Injectable()
@@ -24,11 +25,15 @@ export class DatabaseService implements OnApplicationShutdown {
       idleTimeoutMs: 10_000,
       // A dropped idle connection must never crash the process; the pool replaces it.
       onPoolError: (error) => this.logger.warn(`Idle database connection failed: ${error.message}`),
+      onClosed: markDatabaseClosed,
     });
     this.db = this.handle.db;
   }
 
-  /** Round trip to Postgres, abandoned client-side after `timeoutMs` so a probe never pins a connection. */
+  /**
+   * Round trip to Postgres, abandoned client-side after `timeoutMs` so a probe never pins a connection. A database that
+   * is closed for this API counts as not there (D-76).
+   */
   async ping(timeoutMs: number): Promise<void> {
     await this.handle.ping(timeoutMs);
   }

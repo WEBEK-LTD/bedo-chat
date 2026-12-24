@@ -24,6 +24,15 @@ export function isDatabaseBusy(error: unknown): error is DatabaseBusyError {
   return error instanceof DatabaseBusyError || (error instanceof Error && error.name === 'DatabaseBusyError');
 }
 
+/**
+ * Whether a query failed because the user this program signs in as has no rights in the database any more: the database
+ * was closed, because the site moves to another one (D-76). PostgreSQL looks the schema up before it does anything
+ * else, so the query read and changed nothing.
+ */
+export function isDatabaseClosed(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === '42501' && /^permission denied for schema /.test(error.message);
+}
+
 /** Whether opening a connection failed in a way that may work a moment later. */
 export function refusedForNow(error: unknown): boolean {
   if (!(error instanceof Error)) return false;

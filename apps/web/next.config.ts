@@ -26,8 +26,8 @@ if (process.env.NEXT_PUBLIC_STORAGE_ORIGIN) {
   storageOrigin(process.env.NEXT_PUBLIC_STORAGE_ORIGIN);
 }
 
-// D-74: the address of the API's program on the owner's server. When a build is given one, the site's /api route passes
-// requests on to it, and the API itself is not built into the site. Without it (as today) nothing here changes.
+// D-74, D-76: the address of the API's program on the owner's server. A build that is given one passes requests on to it
+// once the site's own database is closed for the move (app/api/_on-server). Without it (as today) nothing here changes.
 const apiServer = process.env.BEDO_API_ORIGIN ? apiOrigin(process.env.BEDO_API_ORIGIN) : null;
 
 const securityHeaders = Object.entries(WEB_HEADERS).map(([key, value]) => ({ key, value }));
@@ -51,7 +51,6 @@ const config: NextConfig = {
     resolveAlias: {
       // Optional packages NestJS, Fastify and pg load only for features Bedo Chat does not use.
       ...Object.fromEntries(OPTIONAL_PACKAGES.map((name) => [name, './app/api/_optional/absent.js'])),
-      ...(apiServer ? { '@bedo/api/serverless': './app/api/_on-server/serverless.ts' } : {}),
     },
   },
   env: apiServer ? { BEDO_API_ORIGIN: apiServer } : {},

@@ -38,6 +38,11 @@ export interface ApiRequestOptions {
    * Netlify waitUntil). Without it the work runs before the response is returned.
    */
   after?: (work: () => Promise<void>) => void;
+  /**
+   * D-76: answers a request that found this API's database closed, because the site moves or has moved to another one.
+   * Without it such a request is answered with "temporarily unavailable".
+   */
+  moved?: (request: Request) => Promise<Response>;
 }
 
 export interface ApiHandler {
@@ -76,10 +81,15 @@ function boot(app: NestFastifyApplication): ApiRuntime {
   };
 }
 
-export function errorResponse(status: number, code: string, message: string): Response {
-  return new Response(JSON.stringify({ error: { code, message, requestId: crypto.randomUUID() } }), {
+export function errorResponse(status: number, code: string, message: string, retryAfterSeconds?: number): Response {
+  return new Response(JSON.stringify({ error: { code, message, requestId: crypto.randomUUID(), ...(retryAfterSeconds ? { retryAfterSeconds } : {}) } }), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      ...(retryAfterSeconds ? { 'retry-after': String(retryAfterSeconds) } : {}),
+    },
   });
 }
 
@@ -203,8 +213,14 @@ async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, o
         remoteAddress: clientIp(request),
       });
     });
-    background = answered.background;
-    response = webResponse(method, answered.result);
+    if (answered.databaseClosed && options.moved) {
+      // Nothing of it was done here, and what it left for later would only fail. (One that had done a part when the
+      // database was closed is not done a second time: the other API answers "busy" as long as the site moves.)
+      response = await options.moved(new Request(request.url, { method, headers: request.headers, body: payload && new Uint8Array(payload) }));
+    } else {
+      background = answered.background;
+      response = webResponse(method, answered.result);
+    }
   } catch (error) {
     await finish(background);
     throw error;

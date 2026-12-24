@@ -1,11 +1,10 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { createReadStream, mkdtempSync, readFileSync } from 'node:fs';
+import { createReadStream, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createCipheriv, createHash, createHmac, randomBytes, X509Certificate } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { defaultMigrationsDir, runMigrations } from '@bedo/db';
 import { encryptWaabekApiKey } from '@bedo/server-crypto';
@@ -13,7 +12,7 @@ import pg from 'pg';
 import { type Browser, chromium } from 'playwright-core';
 import { WebSocket, WebSocketServer } from 'ws';
 import { webCsp } from '../../../apps/web/csp.mjs';
-import { passOn } from '../../../apps/web/front.mjs';
+import { atEdge } from '../../../apps/web/front.mjs';
 import { headersFor, readSiteRules, resolveStatic } from '../../../scripts/netlify-site-rules.mjs';
 
 /**
@@ -29,14 +28,15 @@ import { headersFor, readSiteRules, resolveStatic } from '../../../scripts/netli
  * and the Phoenix WebSocket the browser's @supabase/realtime-js connects to). The web app must be built with
  * NEXT_PUBLIC_STORAGE_ORIGIN=https://localhost:3400 (`pnpm e2e` does this) so its CSP allows the realtime socket.
  *
- * D-74: the same tests with the API as a program of its own, as on the owner's server. The web app is then built with
- * BEDO_API_ORIGIN=http://127.0.0.1:3300 too, and E2E_API says what passes /api on to the program: `edge`, the front at
- * Netlify's edge, or `route`, the site's own /api route, which does it when Netlify goes past the edge.
+ * D-74, D-76: the same tests after the move to the owner's server. The web app is always built with
+ * BEDO_API_ORIGIN=http://127.0.0.1:3300, where the API then runs as a program of its own, and E2E_API says how the
+ * requests get there: `route`, the site's own database is closed and its /api route passes them on, or `edge`, Netlify's
+ * edge sends them there at once. Without E2E_API the site's own API answers, as before the move, and there is no program.
  */
 export const SITE_PORT = 3100;
 /** `next start` for the built web app, behind the Netlify site's rules. */
 const NEXT_PORT = 3202;
-/** The API's program (D-74), when it is not in the site. */
+/** The API's program on the owner's server (D-74). */
 const PROGRAM_PORT = 3300;
 const API_IN: 'site' | 'edge' | 'route' = (() => {
   const given = process.env.E2E_API || 'site';
@@ -414,14 +414,47 @@ export function startNetlifySite(port: number, nextOrigin: string, edge: { secre
   const rules = readSiteRules();
   for (const { values } of rules.headers) if (values['Content-Security-Policy'] === LIVE_POLICY) values['Content-Security-Policy'] = PAGES_POLICY;
   const publicDir = path.join(repoRoot, 'apps/web/public');
-  const atEdge = async (request: http.IncomingMessage, response: http.ServerResponse, secret: string) => {
+  /** As Netlify does for its server functions, with the body when it was read already. */
+  const toNext = (request: http.IncomingMessage, response: http.ServerResponse, headers: http.OutgoingHttpHeaders, body?: Buffer) => {
+    const url = new URL(request.url ?? '/', 'http://site.local');
+    // The site's own Host is kept (the API compares the browser's Origin with it), and the client's address is set in
+    // x-nf-client-connection-ip, replacing any value the client sent.
+    const upstream = http.request(new URL(`${url.pathname}${url.search}`, nextOrigin), { method: request.method, headers: { ...headers, 'x-nf-client-connection-ip': request.socket.remoteAddress ?? '' } }, (answer) => {
+      response.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(response);
+    });
+    upstream.on('error', () => {
+      if (!response.headersSent) response.writeHead(502);
+      response.end();
+    });
+    if (body) upstream.end(body);
+    else request.pipe(upstream);
+  };
+  const throughEdge = async (request: http.IncomingMessage, response: http.ServerResponse, secret: string) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk as Buffer);
+    const body = Buffer.concat(chunks);
     const headers = new Headers();
     for (const [name, value] of Object.entries(request.headers)) if (value !== undefined) headers.set(name, String(value));
-    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-    const answer = await passOn(
-      new Request(`${SITE_URL}${request.url}`, { method: request.method, headers, ...(hasBody ? { body: Readable.toWeb(request) as ReadableStream, duplex: 'half' as const } : {}) }),
-      { origin: `http://127.0.0.1:${PROGRAM_PORT}`, secret, address: request.socket.remoteAddress ?? null },
+    /** What the edge gives on to the site. */
+    let handedBack: Request | null = null;
+    const asked = new Request(`${SITE_URL}${request.url}`, { method: request.method, headers, ...(request.method === 'GET' || request.method === 'HEAD' ? {} : { body }) });
+    const answer = await atEdge(
+      asked,
+      {
+        ip: request.socket.remoteAddress ?? '',
+        next: async (given) => {
+          handedBack = given;
+          return new Response();
+        },
+      },
+      { origin: `http://127.0.0.1:${PROGRAM_PORT}`, secret },
     );
+    if (!answer || handedBack) {
+      const given = (handedBack ?? asked) as Request;
+      toNext(request, response, { ...request.headers, ...Object.fromEntries(given.headers) }, body);
+      return;
+    }
     const cookies = answer.headers.getSetCookie();
     response.writeHead(answer.status, { ...Object.fromEntries([...answer.headers].filter(([name]) => name !== 'set-cookie')), ...(cookies.length > 0 ? { 'set-cookie': cookies } : {}) });
     response.end(Buffer.from(await answer.arrayBuffer()));
@@ -429,7 +462,7 @@ export function startNetlifySite(port: number, nextOrigin: string, edge: { secre
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://site.local');
     if (edge && (url.pathname === '/api' || url.pathname.startsWith('/api/'))) {
-      atEdge(request, response, edge.secret).catch(() => response.destroy());
+      throughEdge(request, response, edge.secret).catch(() => response.destroy());
       return;
     }
     const file = request.method === 'GET' || request.method === 'HEAD' ? resolveStatic(publicDir, url.pathname) : null;
@@ -442,20 +475,7 @@ export function startNetlifySite(port: number, nextOrigin: string, edge: { secre
       else createReadStream(file).pipe(response);
       return;
     }
-    const destination = new URL(`${url.pathname}${url.search}`, nextOrigin);
-    // As Netlify does for its server functions: the site's own Host is kept (the API compares the browser's
-    // Origin with it), and the client's address is set in x-nf-client-connection-ip, replacing any value the
-    // client sent.
-    const headers: http.OutgoingHttpHeaders = { ...request.headers, 'x-nf-client-connection-ip': request.socket.remoteAddress ?? '' };
-    const upstream = http.request(destination, { method: request.method, headers }, (answer) => {
-      response.writeHead(answer.statusCode ?? 502, answer.headers);
-      answer.pipe(response);
-    });
-    upstream.on('error', () => {
-      if (!response.headersSent) response.writeHead(502);
-      response.end();
-    });
-    request.pipe(upstream);
+    toNext(request, response, request.headers);
   });
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
 }
@@ -519,10 +539,38 @@ export interface Stack {
   apiOutput(): string;
   /** Phase 14.5: what the site's scheduled function does every minute (POST /api/v1/internal/dispatch with its token). */
   minuteCall(): Promise<number>;
+  /** D-76: the steps of the move to the owner's server and back, for a stack that was started with `move`. */
+  move: Move;
   stop(): Promise<void>;
 }
 
-export async function startStack(options: { waabekKey?: boolean } = {}): Promise<Stack> {
+/** The steps of the move (deploy/server/live), here with two databases of one PostgreSQL. */
+export interface Move {
+  /** The database on the server, as its owner. */
+  serverUrl: string;
+  /** What the server says about itself. */
+  state(word: ServerState): void;
+  /** Takes the API's rights in this place's database away, and ends what is still open there. */
+  close(where: Place): Promise<void>;
+  /** Gives them back. */
+  open(where: Place): Promise<void>;
+  /** Puts the data of this place's database into the other one, instead of what is there. Both are closed. */
+  copy(from: Place): Promise<void>;
+}
+
+type Place = 'site' | 'server';
+type ServerState = 'open' | 'moving' | 'closed';
+
+export interface StackOptions {
+  waabekKey?: boolean;
+  /**
+   * D-76: a site that has not moved yet, and the server beside it, closed and with a database of its own. `edge` has the
+   * front at Netlify's edge too, as after the move. (Whatever E2E_API says.)
+   */
+  move?: 'route' | 'edge';
+}
+
+export async function startStack(options: StackOptions = {}): Promise<Stack> {
   const adminUrl = process.env.TEST_DATABASE_URL;
   if (!adminUrl) {
     throw new Error('TEST_DATABASE_URL is required for browser tests');
@@ -538,14 +586,21 @@ export async function startStack(options: { waabekKey?: boolean } = {}): Promise
   const jwtSecret = randomBytes(32).toString('base64');
 
   await query(adminUrl, `create database ${dbName}`);
-  const ownerUrl = Object.assign(new URL(adminUrl), { pathname: `/${dbName}` }).toString();
+  const ownerOf = (database: string) => Object.assign(new URL(adminUrl), { pathname: `/${database}` }).toString();
+  const ownerUrl = ownerOf(dbName);
   await runMigrations({ connectionString: ownerUrl, migrationsDir: defaultMigrationsDir() });
   // D-47: production starts open; the browser suites test the academy list (D-06) unless they switch it.
   await query(ownerUrl, `update app.access_settings set signup_mode = 'academy_list'`);
   await query(adminUrl, `create role ${login} login password '${password}' in role bedo_runtime`);
-  const runtime = new URL(ownerUrl);
-  runtime.username = login;
-  runtime.password = password;
+  const signedIn = (user: string, database: string) => Object.assign(new URL(adminUrl), { username: user, password, pathname: `/${database}` }).toString();
+  // D-76: the program on the server signs in as a user of its own. After the move the site's user has no rights.
+  const moved = !options.move && API_IN !== 'site';
+  const edge = (options.move ?? API_IN) === 'edge';
+  const serverLogin = `${login}_server`;
+  const serverDb = options.move ? `${dbName}_server` : dbName;
+  if (moved || options.move) await query(adminUrl, `create role ${serverLogin} login password '${password}' in role bedo_runtime`);
+  if (moved) await query(adminUrl, `revoke bedo_runtime from ${login}`);
+  if (options.move) await query(adminUrl, `create database ${serverDb} template ${dbName}`);
   if (options.waabekKey !== false) {
     // As if a Super Admin had saved it in the Admin Dashboard (D-32): sign-in codes can be delivered.
     await query(ownerUrl, 'update app.otp_settings set waabek_api_key_enc = $1', [encryptWaabekApiKey(settingsKey, E2E_WAABEK_KEY)]);
@@ -559,7 +614,7 @@ export async function startStack(options: { waabekKey?: boolean } = {}): Promise
   const apiEnvironment = {
     // Request logs are kept so tests can check that no password or token ever reaches them (D-34).
     LOG_LEVEL: 'info',
-    DATABASE_URL: runtime.toString(),
+    DATABASE_URL: signedIn(login, dbName),
     ACCESS_TOKEN_SECRET: accessTokenSecret,
     OTP_HMAC_SECRET: randomBytes(32).toString('base64'),
     ADMIN_TOTP_KEY: totpKey.toString('base64'),
@@ -573,20 +628,21 @@ export async function startStack(options: { waabekKey?: boolean } = {}): Promise
     // Trusts this run's stand-in certificate, as the server trusts waabek.com and supabase.co in production.
     NODE_EXTRA_CA_CERTS: certificate.certPath,
   };
+  const stateFile = path.join(mkdtempSync(path.join(tmpdir(), 'bedo-e2e-state-')), 'state');
+  const state = (word: ServerState) => writeFileSync(stateFile, `${word}\n`);
+  state(moved ? 'open' : 'closed');
   const processes = [
     // The one site's server: Next.js (production build) with the API in its /api route. Its environment is
     // exactly what the Netlify site gets (D-36), with the two outside services pointed at the local stand-in.
-    start('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(NEXT_PORT), '-H', '127.0.0.1'], path.join(repoRoot, 'apps/web'), {
-      NODE_ENV: 'production',
-      // D-74: with the API on a server of its own, the site knows only the secret of the proof.
-      ...(API_IN === 'site' ? apiEnvironment : { ACCESS_TOKEN_SECRET: accessTokenSecret }),
-    }, serverOutput),
+    start('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(NEXT_PORT), '-H', '127.0.0.1'], path.join(repoRoot, 'apps/web'), { NODE_ENV: 'production', ...apiEnvironment }, serverOutput),
   ];
-  if (API_IN !== 'site') {
-    processes.push(start('node', ['dist/server/main.js'], path.join(repoRoot, 'apps/api'), { NODE_ENV: 'production', BEDO_LISTEN: String(PROGRAM_PORT), ...apiEnvironment }, serverOutput));
+  if (moved || options.move) {
+    processes.push(
+      start('node', ['dist/server/main.js'], path.join(repoRoot, 'apps/api'), { NODE_ENV: 'production', BEDO_LISTEN: String(PROGRAM_PORT), BEDO_STATE_FILE: stateFile, ...apiEnvironment, DATABASE_URL: signedIn(serverLogin, serverDb) }, serverOutput),
+    );
   }
 
-  const site = await startNetlifySite(SITE_PORT, `http://127.0.0.1:${NEXT_PORT}`, API_IN === 'edge' ? { secret: accessTokenSecret } : null);
+  const site = await startNetlifySite(SITE_PORT, `http://127.0.0.1:${NEXT_PORT}`, edge ? { secret: accessTokenSecret } : null);
   const stop = async () => {
     site.closeAllConnections();
     await new Promise((resolve) => site.close(resolve));
@@ -601,8 +657,33 @@ export async function startStack(options: { waabekKey?: boolean } = {}): Promise
     }
     await services.stop();
     await new Promise((resolve) => setTimeout(resolve, 500));
-    await query(adminUrl, `drop database if exists ${dbName} with (force)`);
-    await query(adminUrl, `drop role if exists ${login}`);
+    for (const name of new Set([dbName, serverDb])) await query(adminUrl, `drop database if exists ${name} with (force)`);
+    for (const name of [login, serverLogin]) await query(adminUrl, `drop role if exists ${name}`);
+  };
+
+  const places = { site: { url: ownerUrl, user: login }, server: { url: ownerOf(serverDb), user: serverLogin } };
+  const move: Move = {
+    serverUrl: places.server.url,
+    state,
+    async close(where) {
+      const { user } = places[where];
+      await query(adminUrl, `revoke bedo_runtime from ${user}`);
+      // Only after that: a connection that is opened from now on has no rights any more.
+      const { rows } = await query<{ ended: boolean }>(adminUrl, 'select pg_terminate_backend(pid, 5000) as ended from pg_stat_activity where usename = $1', [user]);
+      if (rows.some(({ ended }) => !ended)) throw new Error(`a connection of ${user} did not end`);
+    },
+    async open(where) {
+      await query(adminUrl, `grant bedo_runtime to ${places[where].user}`);
+    },
+    async copy(from) {
+      const [source, target] = from === 'site' ? [places.site, places.server] : [places.server, places.site];
+      const { rows } = await query<{ tables: string }>(target.url, `select string_agg(format('%I.%I', schemaname, tablename), ', ') as tables from pg_tables where schemaname in ('app', 'audit', 'app_meta')`);
+      const data = execFileSync('pg_dump', ['--data-only', '--disable-triggers', '--schema=app', '--schema=audit', '--schema=app_meta', source.url], { maxBuffer: 256 * 1024 * 1024, stdio: 'pipe' });
+      execFileSync('psql', ['--quiet', '--no-psqlrc', '--single-transaction', '--set=ON_ERROR_STOP=1', target.url], {
+        input: Buffer.concat([Buffer.from(`set session_replication_role = replica;\ntruncate ${rows[0]!.tables};\n`), data]),
+        stdio: 'pipe',
+      });
+    },
   };
 
   try {
@@ -644,6 +725,7 @@ export async function startStack(options: { waabekKey?: boolean } = {}): Promise
       await response.arrayBuffer();
       return response.status;
     },
+    move,
     apiOutput() {
       return Buffer.concat(serverOutput).toString('utf8');
     },

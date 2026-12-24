@@ -24,8 +24,15 @@ export const FRONT_ADDRESS_HEADER = 'x-bedo-address';
 export const FRONT_SITE_HEADER = 'x-bedo-site';
 /** What Cloudflare told the front about the visitor (D-69); on the way here the header of that name is about the front. */
 export const FRONT_CLOUDFLARE_HEADER = 'x-bedo-cloudflare-visitor';
-/** On every answer to the front, which so can tell it from an answer of something on the way (D-74). */
+/** On every answer to the front, with the state of this server: so it can tell it from an answer of something on the way (D-74). */
 export const PROGRAM_HEADER = 'x-bedo-program';
+
+/**
+ * D-76: whether this server is the one the site works with. `open`: its database is the live one. `moving`: the live
+ * data is on its way between this server and the old database, and until it has arrived nothing may be written on either
+ * side. `closed`: the site works with the old database.
+ */
+export type ServerState = 'open' | 'moving' | 'closed';
 
 const FRONT_PURPOSE = 'bedo website front v1';
 
@@ -41,11 +48,17 @@ const ROUTE_HEADERS = /^(?:x-bedo-(?:front|address|site|cloudflare-visitor)|x-fo
 const KEEP_ALIVE_MS = 120_000;
 /** How long the program waits for what it is still doing before it ends. */
 const LAST_WORK_MS = 20_000;
+/** While the site moves, the apps are told to come back after this long. */
+const MOVING_RETRY_SECONDS = 5;
+/** Where the app sends a message (messaging.controller.ts). */
+const SEND_PATH = /^\/api\/v1\/chats\/[^/]+\/messages$/;
 
 export interface ProgramOptions {
   api: ApiHandler;
   /** The proof that requests must carry. */
   proof: string;
+  /** Asked for every request (D-76). Without it the server is always the open one, as in the trial. */
+  state?: () => ServerState;
   /** Requests that are not for the API (the trial's photos and files). They carry the proof too. */
   other?: (request: IncomingMessage, response: ServerResponse) => Promise<boolean>;
 }
@@ -104,7 +117,18 @@ function outgoingHeaders(response: Response): OutgoingHttpHeaders {
   return headers;
 }
 
-export function createProgram({ api, proof, other }: ProgramOptions): Program {
+/**
+ * The answer to a request that this server may not carry out now. The apps know both answers and ask again by
+ * themselves. A message has one of its own: after "temporarily unavailable" the app tries it only a few times, but
+ * after "too many at the moment" as often as it takes.
+ */
+function notNow(method: string | undefined, path: string): Response {
+  return method === 'POST' && SEND_PATH.test(path)
+    ? errorResponse(429, 'RATE_LIMITED', 'Too many requests. Try again later.', MOVING_RETRY_SECONDS)
+    : errorResponse(503, 'SERVICE_UNAVAILABLE', 'The service is temporarily unavailable.', MOVING_RETRY_SECONDS);
+}
+
+export function createProgram({ api, proof, other, state = () => 'open' }: ProgramOptions): Program {
   const logger = new Logger('Server');
   const expected = Buffer.from(proof, 'utf8');
   /** Requests being answered, and work that goes on after its response. */
@@ -121,10 +145,10 @@ export function createProgram({ api, proof, other }: ProgramOptions): Program {
     void work.finally(() => working.delete(work));
   };
 
-  const send = async (request: IncomingMessage, outgoing: ServerResponse, response: Response, last = false): Promise<void> => {
+  const send = async (request: IncomingMessage, outgoing: ServerResponse, response: Response, last = false, now: ServerState = 'open'): Promise<void> => {
     const body = Buffer.from(await response.arrayBuffer());
     if (outgoing.destroyed) return; // the visitor is gone
-    if (isFront(request)) outgoing.setHeader(PROGRAM_HEADER, '1');
+    if (isFront(request)) outgoing.setHeader(PROGRAM_HEADER, now);
     // The connections of a program that is ending are closed one by one, each after its answer.
     if (last || closing) outgoing.setHeader('connection', 'close');
     const empty = request.method === 'HEAD' || response.status === 204 || response.status === 304;
@@ -140,6 +164,13 @@ export function createProgram({ api, proof, other }: ProgramOptions): Program {
     const path = (request.url ?? '/').split('?', 1)[0]!;
     if (path !== API_PUBLIC_PATH && !path.startsWith(`${API_PUBLIC_PATH}/`) && (await other?.(request, outgoing))) return;
     const { body, tooLarge } = await readBody(request);
+    // Asked only now, when all of the request is here: what is carried out has begun before the state changes, and is
+    // waited for by the one who changes it.
+    const now = state();
+    if (now !== 'open') {
+      await send(request, outgoing, notNow(request.method, path), tooLarge, now);
+      return;
+    }
     const after: Array<() => Promise<void>> = [];
     const response = await api.handle(websiteRequest(request, body), { after: (work) => after.push(work) });
     await send(request, outgoing, response, tooLarge);

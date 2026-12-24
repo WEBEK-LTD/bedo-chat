@@ -1,9 +1,9 @@
 import { type ColumnType, type Generated, Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
-import { LimitedPool } from './connections.js';
+import { isDatabaseClosed, LimitedPool } from './connections.js';
 import { SUPABASE_ROOT_CA_2021 } from './supabase-ca.js';
 
-export { DatabaseBusyError, isDatabaseBusy } from './connections.js';
+export { DatabaseBusyError, isDatabaseBusy, isDatabaseClosed } from './connections.js';
 
 export interface AuditLogTable {
   id: Generated<string>;
@@ -971,12 +971,17 @@ export interface CreateDbOptions {
    * The pool discards the broken connection and opens a new one on the next query.
    */
   onPoolError?: (error: Error) => void;
+  /** A query found the database closed (isDatabaseClosed). Called where the query was asked, before it fails. */
+  onClosed?: () => void;
 }
 
 export interface DbHandle {
   db: Kysely<Database>;
   pool: pg.Pool;
-  /** Round trip to Postgres, abandoned client-side after `timeoutMs` so a probe never pins a connection. */
+  /**
+   * Round trip to Postgres, abandoned client-side after `timeoutMs` so a probe never pins a connection. Fails when the
+   * database is closed too (isDatabaseClosed).
+   */
   ping(timeoutMs: number): Promise<void>;
   /** Closes the connections that are not in use (D-67: at the end of a request, before the instance is paused). */
   closeIdle(): Promise<void>;
@@ -1059,13 +1064,22 @@ export function createDb(options: CreateDbOptions): DbHandle {
     retryMs: 5_000,
     onExtra: options.onExtraConnection,
   });
-  const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool: connections }) });
+  const db = new Kysely<Database>({
+    dialect: new PostgresDialect({ pool: connections }),
+    log: (event) => {
+      if (event.level === 'error' && isDatabaseClosed(event.error)) options.onClosed?.();
+    },
+  });
   const ping = async (timeoutMs: number): Promise<void> => {
     const client = await connections.connect();
     let failure: Error | undefined;
     try {
       // query_timeout is a supported per-query option of node-postgres that its type definitions omit.
-      await client.query({ text: 'select 1', query_timeout: timeoutMs } as pg.QueryConfig);
+      const { rows } = await client.query<{ open: boolean }>({ text: `select has_schema_privilege('app', 'usage') as open`, query_timeout: timeoutMs } as pg.QueryConfig);
+      if (rows[0]?.open !== true) {
+        options.onClosed?.();
+        throw new Error('The database is closed for this program');
+      }
     } catch (error) {
       failure = error instanceof Error ? error : new Error(String(error));
       throw error;

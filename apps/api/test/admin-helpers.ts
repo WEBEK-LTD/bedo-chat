@@ -45,6 +45,7 @@ export async function adminClient(app: NestFastifyApplication, admin: TestAdmin)
     return { status: response.statusCode, body: response.body ? response.json() : null };
   };
   return {
+    cookie,
     get: (url: string) => call('GET', url),
     post: (url: string, payload?: unknown) => call('POST', url, payload ?? {}),
     put: (url: string, payload?: unknown) => call('PUT', url, payload),

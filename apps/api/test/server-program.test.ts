@@ -1,11 +1,15 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http, { type IncomingHttpHeaders } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { EnvValidationError } from '@bedo/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BODY_LIMIT_BYTES } from '../src/app.js';
 import { type ApiHandler, clientIp } from '../src/serverless.js';
-import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions } from '../src/server/program.js';
+import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions, type ServerState } from '../src/server/program.js';
 import { listeningPlace } from '../src/server/run.js';
+import { stateIn } from '../src/server/state.js';
 
 /** D-73: what is around the API when it runs as a program of its own. The API itself has its own tests. */
 const PROOF = frontProof('a secret that only the two sides have 0123456789');
@@ -61,7 +65,7 @@ describe('the API as a program of its own (D-73)', () => {
     await ask('/trial/files/1', { front: false });
     expect(handle).not.toHaveBeenCalled();
     expect(other).not.toHaveBeenCalled();
-    expect(await ask('/api/v1/me')).toMatchObject({ status: 200, headers: { [PROGRAM_HEADER]: '1' } });
+    expect(await ask('/api/v1/me')).toMatchObject({ status: 200, headers: { [PROGRAM_HEADER]: 'open' } });
     expect(PROOF).toMatch(/^[0-9a-f]{64}$/);
     expect(frontProof('another secret')).not.toBe(PROOF);
   });
@@ -234,6 +238,71 @@ describe('the API as a program of its own (D-73)', () => {
     expect(JSON.parse((await ask('/apian')).body)).toEqual({ api: '/apian' });
     expect(JSON.parse((await ask('/api/trial/files/1')).body)).toEqual({ api: '/api/trial/files/1' });
     expect(paths).toEqual(['/trial/files/1', '/apian']);
+  });
+});
+
+describe('the server that the site works with, or not (D-76)', () => {
+  it('lets the API answer only when it is the open one', async () => {
+    const handle = vi.fn(async () => json({ done: true }));
+    let state: ServerState = 'closed';
+    await start(handle, { state: () => state });
+    const message = () => ask('/api/v1/chats/0199-a/messages', { method: 'POST', body: '{"text":"Hello"}' });
+    for (state of ['closed', 'moving'] as const) {
+      for (const [path, method] of [['/api/v1/me', 'GET'], ['/api/v1/auth/refresh', 'POST'], ['/api/v1/chats/0199-a/messages', 'GET'], ['/api/v1/chats/0199-a/messages/1/x', 'POST'], ['/api/health/ready', 'GET']] as const) {
+        const answer = await ask(path, { method });
+        expect(answer, path).toMatchObject({ status: 503, headers: { [PROGRAM_HEADER]: state, 'retry-after': '5', 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8' } });
+        expect(JSON.parse(answer.body).error).toMatchObject({ code: 'SERVICE_UNAVAILABLE', retryAfterSeconds: 5 });
+      }
+      // The app sends a message again as long as it takes only when it is told that there are too many at the moment.
+      const answer = await message();
+      expect(answer).toMatchObject({ status: 429, headers: { [PROGRAM_HEADER]: state, 'retry-after': '5' } });
+      expect(JSON.parse(answer.body).error).toMatchObject({ code: 'RATE_LIMITED', retryAfterSeconds: 5 });
+    }
+    expect(handle).not.toHaveBeenCalled();
+    state = 'open';
+    expect(await message()).toMatchObject({ status: 200, body: '{"done":true}', headers: { [PROGRAM_HEADER]: 'open' } });
+    // Whoever is not the front of the website learns nothing of it.
+    state = 'moving';
+    const stranger = await ask('/api/v1/me', { front: false });
+    expect([stranger.status, stranger.headers[PROGRAM_HEADER]]).toEqual([404, undefined]);
+  });
+
+  it('goes by the state at the moment at which the whole request is there', async () => {
+    const handle = vi.fn(async () => json({}));
+    let state: ServerState = 'open';
+    await start(handle, { state: () => state });
+    const answer = new Promise<number>((resolve, reject) => {
+      const request = http.request({ port, host: '127.0.0.1', path: '/api/v1/me', method: 'PATCH', headers: { [FRONT_HEADER]: PROOF, [FRONT_SITE_HEADER]: 'https://bedochat.com', 'content-length': 4 } }, (response) => {
+        response.resume();
+        resolve(response.statusCode!);
+      });
+      request.on('error', reject);
+      request.write('{"a');
+      setTimeout(() => {
+        state = 'moving';
+        request.end('"');
+      }, 50);
+    });
+    expect(await answer).toBe(503);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
+  it('reads the state from its file every time, and is closed when it does not know', () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'bedo-state-'));
+    const file = path.join(folder, 'state');
+    try {
+      const state = stateIn(file);
+      expect(state()).toBe('closed');
+      for (const [text, word] of [['open\n', 'open'], ['moving\n', 'moving'], ['closed\n', 'closed'], ['open', 'open'], ['', 'closed'], ['opened\n', 'closed'], ['open closed\n', 'closed']] as const) {
+        writeFileSync(file, text);
+        expect(state(), text).toBe(word);
+      }
+      writeFileSync(file, 'open\n');
+      rmSync(file);
+      expect(state()).toBe('closed');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 

@@ -21,7 +21,7 @@
     "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm check:routes && pnpm check:bundles",
     "stack:up": "docker compose up -d --wait",
     "stack:down": "docker compose down",
-    "e2e": "NEXT_PUBLIC_STORAGE_ORIGIN=https://localhost:3400 turbo run build --filter=@bedo/web && pnpm --filter @bedo/e2e e2e"
+    "e2e": "NEXT_PUBLIC_STORAGE_ORIGIN=https://localhost:3400 BEDO_API_ORIGIN=http://127.0.0.1:3300 turbo run build --filter=@bedo/web && pnpm --filter @bedo/e2e e2e"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",

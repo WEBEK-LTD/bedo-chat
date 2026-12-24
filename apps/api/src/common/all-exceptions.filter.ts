@@ -1,6 +1,6 @@
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { ErrorCode, ErrorEnvelope } from '@bedo/contracts';
-import { isDatabaseBusy } from '@bedo/db/runtime';
+import { isDatabaseBusy, isDatabaseClosed } from '@bedo/db/runtime';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from './app-error.js';
 import { RequestValidationException } from './zod-validation.pipe.js';
@@ -57,7 +57,7 @@ const SAFE_MESSAGES: Record<ErrorCode, string> = {
   GIPHY_KEY_INVALID: 'GIPHY did not accept this API key.',
 };
 
-/** Told to a client whose request found no database connection (Retry-After). */
+/** Told to a client whose request found no database connection, or a closed one (Retry-After). */
 const DATABASE_BUSY_RETRY_SECONDS = 3;
 
 /**
@@ -73,7 +73,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
       throw caught;
     }
     // D-67: no database connection could be had for several seconds. Nothing was changed: the app tries again.
-    const busy = isDatabaseBusy(caught);
+    // D-76: the same goes for a database that is closed while the site moves to another one.
+    const busy = isDatabaseBusy(caught) || isDatabaseClosed(caught);
     const exception = busy ? new AppError(HttpStatus.SERVICE_UNAVAILABLE, 'SERVICE_UNAVAILABLE', DATABASE_BUSY_RETRY_SECONDS) : caught;
     const http = host.switchToHttp();
     const request = http.getRequest<FastifyRequest>();
@@ -91,7 +92,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         : (CODE_BY_STATUS[status] ?? (status >= 500 ? 'INTERNAL' : 'VALIDATION_FAILED'));
 
     if (busy) {
-      this.logger.error(`The database had no connection for ${request.method} ${request.url} [${request.id}]: ${caught.message}`);
+      this.logger.error(`The database had no connection for ${request.method} ${request.url} [${request.id}]: ${(caught as Error).message}`);
     } else if (status >= 500) {
       this.logger.error(
         `Unhandled error on ${request.method} ${request.url} [${request.id}]`,

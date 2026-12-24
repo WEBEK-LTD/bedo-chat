@@ -1,4 +1,4 @@
-// D-74: the front that passes /api on to the owner's server, and the edge function that is made from it.
+// D-74, D-76: the front that passes /api on to the owner's server, and the edge function that is made from it.
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,9 +8,9 @@ import path from 'node:path';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { apiOrigin, passOn } from '../apps/web/front.mjs';
-import { edgeFunction, placeFront, PLACES } from './api-front.mjs';
-/* global ReadableStream, Request */
+import { again, apiOrigin, atEdge, bodyOf, HANDED_BACK_HEADER, passOn, tooLarge } from '../apps/web/front.mjs';
+import { edgeFunction, placeFront, PLACES, wanted } from './api-front.mjs';
+/* global ReadableStream, Request, Response */
 
 const SECRET = 'a secret that only the two sides have 0123456789';
 const PROOF = createHmac('sha256', SECRET).update('bedo website front v1').digest('hex');
@@ -39,10 +39,16 @@ after(() => {
 beforeEach(() => {
   seen = [];
   errors.mock.resetCalls();
-  answer = (_request, response) => response.writeHead(200, { 'x-bedo-program': '1', 'content-type': 'application/json' }).end('{"ok":true}');
+  answer = (_request, response) => response.writeHead(200, { 'x-bedo-program': 'open', 'content-type': 'application/json' }).end('{"ok":true}');
 });
 
-const front = (url, init = {}, options = {}) => passOn(new Request(`https://bedochat.com${url}`, init), { origin, secret: SECRET, address: '203.0.113.7', ...options });
+const asks = (url, init = {}) => new Request(`https://bedochat.com${url}`, init);
+/** What the server says, and its answer. */
+const pass = async (url, init = {}, options = {}) => {
+  const request = asks(url, init);
+  return passOn(request, await bodyOf(request), { origin, secret: SECRET, address: '203.0.113.7', ...options });
+};
+const front = async (...all) => (await pass(...all)).response;
 const said = () => errors.mock.calls.map((call) => call.arguments.join(' ')).join('\n');
 
 test('it hands on what the browser asks, with the proof and what the server has to know about the visitor', async () => {
@@ -103,7 +109,7 @@ test('the answer comes back as the server gave it, without what Cloudflare says 
   answer = (_request, response) =>
     response
       .writeHead(429, {
-        'x-bedo-program': '1',
+        'x-bedo-program': 'open',
         'content-type': 'application/json; charset=utf-8',
         'content-encoding': 'gzip',
         'cache-control': 'no-store',
@@ -126,9 +132,9 @@ test('the answer comes back as the server gave it, without what Cloudflare says 
 });
 
 test('answers without a body, and HEAD', async () => {
-  answer = (_request, response) => response.writeHead(204, { 'x-bedo-program': '1' }).end();
+  answer = (_request, response) => response.writeHead(204, { 'x-bedo-program': 'open' }).end();
   assert.equal((await front('/api/v1/auth/logout', { method: 'POST' })).status, 204);
-  answer = (_request, response) => response.writeHead(200, { 'x-bedo-program': '1', 'content-type': 'application/json' }).end();
+  answer = (_request, response) => response.writeHead(200, { 'x-bedo-program': 'open', 'content-type': 'application/json' }).end();
   const head = await front('/api/health/live', { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
@@ -141,12 +147,14 @@ test('an answer that is not the program\'s own is "temporarily unavailable" and 
     [403, { server: 'cloudflare', 'cf-mitigated': 'challenge' }, '<html>Just a moment...'],
     // A program with another secret answers everybody with this one, without its header.
     [404, { 'content-type': 'application/json' }, '{"error":{"code":"NOT_FOUND"}}'],
+    [200, { 'x-bedo-program': 'something else' }, '{}'],
     [200, { 'content-type': 'text/html' }, 'Another site'],
     [302, { location: 'https://evil.example/' }, ''],
   ];
   for (const [status, headers, body] of pages) {
     answer = (_request, response) => response.writeHead(status, headers).end(body);
-    const response = await front('/api/v1/me?token=hidden');
+    const { state, response } = await pass('/api/v1/me?token=hidden');
+    assert.equal(state, 'away');
     assert.equal(response.status, 503, String(status));
     assert.equal(response.headers.get('retry-after'), '5');
     assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -162,7 +170,8 @@ test('an answer that is not the program\'s own is "temporarily unavailable" and 
 });
 
 test('a server that is not there, and one that hangs up', async () => {
-  const response = await front('/api/v1/me', {}, { origin: 'http://127.0.0.1:9' });
+  const { state, response } = await pass('/api/v1/me', {}, { origin: 'http://127.0.0.1:9' });
+  assert.equal(state, 'away');
   assert.equal(response.status, 503);
   assert.equal((await response.json()).error.code, 'SERVICE_UNAVAILABLE');
   answer = (request) => request.socket.destroy();
@@ -170,21 +179,48 @@ test('a server that is not there, and one that hangs up', async () => {
   assert.equal(seen.length, 1, 'it may have arrived, so it is not sent again');
 });
 
-test('more than the API takes is refused here, with the answer of the API', async () => {
+test('what the server says about itself comes with its answer, and not to the visitor', async () => {
+  for (const [word, status] of [['open', 200], ['moving', 503], ['closed', 503]]) {
+    answer = (_request, response) => response.writeHead(status, { 'x-bedo-program': word, 'content-type': 'application/json' }).end(`{"said":"${word}"}`);
+    const { state, response } = await pass('/api/v1/me');
+    assert.equal(state, word);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('x-bedo-program'), null);
+    assert.deepEqual(await response.json(), { said: word });
+  }
+});
+
+test('a body is read up to what the API takes', async () => {
   const limit = 1024 * 1024;
-  assert.equal((await front('/api/v1/chats', { method: 'POST', body: 'x'.repeat(limit) })).status, 200);
-  assert.equal(seen[0].body.length, limit);
+  assert.equal(await bodyOf(asks('/api/v1/me')), undefined);
+  assert.equal(await bodyOf(asks('/api/v1/me', { method: 'HEAD' })), undefined);
+  assert.equal(await bodyOf(asks('/api/v1/auth/logout', { method: 'POST' })), undefined);
+  assert.equal(Buffer.from(await bodyOf(asks('/api/v1/chats', { method: 'POST', body: 'مرحبا' }))).toString(), 'مرحبا');
+  assert.equal((await bodyOf(asks('/api/v1/chats', { method: 'POST', body: 'x'.repeat(limit) }))).length, limit);
   const streamed = () => new ReadableStream({ start(to) { to.enqueue(new Uint8Array(limit)); to.enqueue(new Uint8Array(1)); to.close(); } });
   for (const init of [{ body: 'x'.repeat(limit + 1), headers: { 'content-length': String(limit + 1) } }, { body: streamed(), duplex: 'half' }]) {
-    const response = await front('/api/v1/chats', { method: 'POST', ...init });
-    assert.equal(response.status, 413);
-    assert.equal((await response.json()).error.code, 'VALIDATION_FAILED');
+    assert.equal(await bodyOf(asks('/api/v1/chats', { method: 'POST', ...init })), null);
   }
-  assert.equal(seen.length, 1);
+  const response = tooLarge();
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).error.code, 'VALIDATION_FAILED');
+});
+
+test('the same request once more, for the site itself', async () => {
+  const request = asks('/api/v1/chats?a=1', { method: 'POST', body: '{"text":"مرحبا"}', headers: { cookie: 'a=1; b=2', authorization: 'Bearer x', 'x-nf-client-connection-ip': '203.0.113.7' } });
+  const body = await bodyOf(request);
+  const same = again(request, body, { [HANDED_BACK_HEADER]: 'closed' });
+  assert.equal(same.url, 'https://bedochat.com/api/v1/chats?a=1');
+  assert.equal(same.method, 'POST');
+  assert.deepEqual(Object.fromEntries(same.headers), { ...Object.fromEntries(request.headers), [HANDED_BACK_HEADER]: 'closed' });
+  assert.equal(await same.text(), '{"text":"مرحبا"}');
+  assert.equal(request.headers.has(HANDED_BACK_HEADER), false);
+  assert.equal(again(asks('/api/v1/me'), undefined).body, null);
 });
 
 test('without the secret (a preview of the site) nobody is asked', async () => {
-  const response = await front('/api/v1/me', {}, { secret: undefined });
+  const { state, response } = await pass('/api/v1/me', {}, { secret: undefined });
+  assert.equal(state, 'away');
   assert.equal(response.status, 503);
   assert.equal(seen.length, 0);
   assert.match(said(), /ACCESS_TOKEN_SECRET is not set here/);
@@ -199,6 +235,58 @@ test('the address of the server: https and nothing behind the name', () => {
   }
 });
 
+test('at the edge the server answers, and what it does not take goes back to the site', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 3_600_000 });
+  /** What the site itself got, and what it answers. */
+  let handedBack = [];
+  const context = {
+    ip: '198.51.100.77',
+    next: async (request) => {
+      handedBack.push({ url: request.url, method: request.method, said: request.headers.get(HANDED_BACK_HEADER), cookie: request.headers.get('cookie'), body: await request.text() });
+      return new Response('from the site');
+    },
+  };
+  const edge = async (url, init) => {
+    handedBack = [];
+    seen = [];
+    return atEdge(asks(url, init), context, { origin, secret: SECRET });
+  };
+  const word = (state, status) => (answer = (_request, response) => response.writeHead(status, { 'x-bedo-program': state }).end(`the server, ${state}`));
+  const post = { method: 'POST', body: '{"text":"مرحبا"}', headers: { cookie: 'a=1' } };
+
+  word('open', 200);
+  assert.equal(await (await edge('/api/v1/chats', post)).text(), 'the server, open');
+  assert.equal(seen[0].headers['x-bedo-address'], '198.51.100.77');
+  // On the way between the two databases its "busy" is the answer: the site's own database is closed too.
+  word('moving', 429);
+  assert.equal((await edge('/api/v1/chats', post)).status, 429);
+  assert.deepEqual(handedBack, []);
+
+  // The site does not work with the server (any more): the site answers, with all of the request.
+  word('closed', 503);
+  assert.equal(await (await edge('/api/v1/chats?a=1', post)).text(), 'from the site');
+  assert.deepEqual(handedBack, [{ url: 'https://bedochat.com/api/v1/chats?a=1', method: 'POST', said: 'closed', cookie: 'a=1', body: '{"text":"مرحبا"}' }]);
+  // For ten seconds nobody asks the server again. Without an answer Netlify goes on with the request as it is.
+  assert.equal(await edge('/api/v1/chats', post), undefined);
+  assert.equal(seen.length, 0);
+  t.mock.timers.tick(9_999);
+  assert.equal(await edge('/api/v1/me'), undefined);
+  t.mock.timers.tick(1);
+  word('open', 200);
+  assert.equal(await (await edge('/api/v1/me')).text(), 'the server, open');
+
+  // A server that is away is asked again at the next request; the site's own closed database refuses in the meantime.
+  answer = (request) => request.socket.destroy();
+  assert.equal(await (await edge('/api/v1/chats', post)).text(), 'from the site');
+  assert.equal(handedBack[0].said, 'away');
+  word('open', 200);
+  assert.equal(await (await edge('/api/v1/me')).text(), 'the server, open');
+
+  const large = await edge('/api/v1/chats', { method: 'POST', body: 'x'.repeat(1024 * 1024 + 1) });
+  assert.equal(large.status, 413);
+  assert.deepEqual([seen.length, handedBack.length], [0, 0]);
+});
+
 test('the edge function does the same, from one file without imports', async () => {
   const folder = mkdtempSync(path.join(tmpdir(), 'bedo-front-'));
   try {
@@ -211,11 +299,16 @@ test('the edge function does the same, from one file without imports', async () 
     assert.equal(made.config.onError, 'bypass');
     const asked = [];
     globalThis.Netlify = { env: { get: (name) => (asked.push(name), SECRET) } };
-    const response = await made.default(new Request('https://bedochat.com/api/v1/me', { headers: { host: 'bedochat.com' } }), { ip: '198.51.100.77' });
+    const context = { ip: '198.51.100.77', next: async (request) => new Response(`the site: ${request.headers.get(HANDED_BACK_HEADER)}`) };
+    const request = () => new Request('https://bedochat.com/api/v1/me', { headers: { host: 'bedochat.com' } });
+    const response = await made.default(request(), context);
     assert.equal(response.status, 200);
     assert.deepEqual(asked, ['ACCESS_TOKEN_SECRET']);
     assert.equal(seen[0].headers['x-bedo-address'], '198.51.100.77');
     assert.equal(seen[0].headers['x-bedo-front'], PROOF);
+    answer = (_request, response) => response.writeHead(503, { 'x-bedo-program': 'closed' }).end();
+    assert.equal(await (await made.default(request(), context)).text(), 'the site: closed');
+    assert.equal(await made.default(request(), context), undefined);
   } finally {
     delete globalThis.Netlify;
     rmSync(folder, { recursive: true, force: true });
@@ -240,8 +333,18 @@ test('a build gets an edge function only when it is given the server, and an old
   }
 });
 
+test('a build that knows the server has the edge function only with a word of its own', () => {
+  const server = 'https://api.bedochat.com';
+  assert.equal(wanted({}).edge, undefined);
+  assert.equal(wanted({ BEDO_API_ORIGIN: '', BEDO_API_EDGE: '' }).edge, undefined);
+  assert.equal(wanted({ BEDO_API_ORIGIN: server }).edge, undefined);
+  assert.equal(wanted({ BEDO_API_ORIGIN: server, BEDO_API_EDGE: 'yes' }).edge, server);
+  assert.throws(() => wanted({ BEDO_API_ORIGIN: server, BEDO_API_EDGE: 'on' }), /BEDO_API_EDGE is "yes" or not there at all/);
+  assert.throws(() => wanted({ BEDO_API_EDGE: 'yes' }), /BEDO_API_EDGE needs BEDO_API_ORIGIN/);
+});
+
 test('today the API is inside the site: no build is given a server yet', () => {
   const root = new URL('../', import.meta.url);
-  for (const file of ['apps/web/netlify.toml', 'apps/admin/netlify.toml']) assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'), /^\s*BEDO_API_ORIGIN\s*=/m, file);
+  for (const file of ['apps/web/netlify.toml', 'apps/admin/netlify.toml']) assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'), /^\s*BEDO_API_(?:ORIGIN|EDGE)\s*=/m, file);
   assert.ok(!existsSync(new URL('apps/web/netlify/edge-functions', root)));
 });
