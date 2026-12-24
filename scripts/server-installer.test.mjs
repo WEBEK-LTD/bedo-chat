@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -151,6 +151,55 @@ test('the line that the dashboard shows is the one of the README, with the commi
   assert.match(readFileSync(new URL('../apps/admin/next.config.ts', import.meta.url), 'utf8'), /BEDO_COMMIT: .*process\.env\.COMMIT_REF/);
 });
 
+test('the program on the server is made with the versions of the project, and nothing unknown is opened (D-73)', () => {
+  const installer = read('api/install.sh');
+  const root = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
+  const value = (name) => new RegExp(`^${name}=(.+)$`, 'm').exec(installer)?.[1];
+  assert.equal(value('NODE')?.split('.')[0], readFileSync(root('.nvmrc'), 'utf8').trim());
+  assert.equal(`pnpm@${value('PNPM')}`, JSON.parse(readFileSync(root('package.json'), 'utf8')).packageManager);
+  assert.match(value('NODE_SHA256') ?? '', /^[0-9a-f]{64}$/);
+  assert.match(value('PNPM_SHA512') ?? '', /^[0-9a-f]{128}$/);
+  assert.match(value('CLOUDFLARED_SHA256') ?? '', /^[0-9a-f]{64}$/);
+  // Every download goes through the one function that compares the checksum.
+  assert.equal(installer.match(/\bcurl\b/g)?.length, 1);
+  assert.equal(installer.match(/^\s*get "https:\/\/[^"]+" "[^"]+" sha(?:256|512)sum "\$\w+_SHA(?:256|512)"$/gm)?.length, 3);
+  for (const part of value('PARTS')?.slice(1, -1).split(' ') ?? []) assert.ok(existsSync(root(part)), part);
+});
+
+test('a trial gets every setting its programs ask for, and its units and database are the ones that are made', () => {
+  const command = read('api/bedo-api');
+  const source = (name) => readFileSync(new URL(`../apps/api/src/trial/${name}`, import.meta.url), 'utf8');
+  for (const name of new Set([...`${source('main.ts')}${source('front-main.ts')}`.matchAll(/\bBEDO_\w+/g)].map(([found]) => found))) {
+    assert.ok(new RegExp(`\\b${name}[ =]`).test(command), name);
+  }
+  const units = readdirSync(server('api')).filter((name) => name.startsWith('bedo-trial'));
+  assert.deepEqual(units.sort(), ['bedo-trial-front.service', 'bedo-trial-link.service', 'bedo-trial.service', 'bedo-trial.socket']);
+  for (const unit of units) assert.ok(command.includes(unit), unit);
+  const [, role, database] = /postgresql:\/\/([\w-]+)@%2Frun%2Fbedo-db\/(\w+)'/.exec(command) ?? [];
+  assert.ok(database);
+  assert.match(command, new RegExp(`^ADMIT='local ${database} ${role} peer'$`, 'm'));
+  assert.match(read('api/trial.sql'), new RegExp(`!~ '\\^${database}'`));
+});
+
+test('the program of a trial has no network, and what has one has neither the database nor its keys', () => {
+  const program = read('api/bedo-trial.service');
+  assert.match(program, /^PrivateNetwork=yes$/m);
+  assert.match(program, /^RestrictAddressFamilies=AF_UNIX AF_NETLINK$/m);
+  assert.match(read('api/bedo-api'), /-p PrivateNetwork=yes -p 'RestrictAddressFamilies=AF_UNIX AF_NETLINK'/);
+  for (const name of ['api/bedo-trial-front.service', 'api/bedo-trial-link.service']) {
+    const unit = read(name);
+    assert.match(unit, /^InaccessiblePaths=\/etc\/bedo-db -\/var\/lib\/bedo-db \/run\/bedo-db \/var\/lib\/bedo-trial$/m, name);
+    assert.doesNotMatch(unit, /program\.env|bedo-db$/m, name);
+  }
+});
+
+test('the README says how the trial is installed and removed', () => {
+  const readme = read('README.md');
+  assert.match(readme, /^rm -rf \/root\/bedo-api && mkdir -p \/root\/bedo-api && curl -fsSL https:\/\/codeload\.github\.com\/WEBEK-LTD\/bedo-chat\/tar\.gz\/COMMIT \| tar xz -C \/root\/bedo-api --strip-components=1 && bash \/root\/bedo-api\/deploy\/server\/api\/install\.sh$/m);
+  const remove = /^```bash remove-api\n([\s\S]*?)^```/m.exec(readme)?.[1] ?? '';
+  for (const what of ['bedo-api trial stop', '/opt/bedo-api', '/usr/local/bin/bedo-api', 'userdel bedo-trial']) assert.ok(remove.includes(what), what);
+});
+
 test('the shell scripts can be read by bash', () => {
-  for (const name of ['install.sh', 'bedo-copy', 'test/run.sh']) execFileSync('bash', ['-n', server(name)]);
+  for (const name of ['install.sh', 'bedo-copy', 'test/run.sh', 'api/install.sh', 'api/build.sh', 'api/bedo-api']) execFileSync('bash', ['-n', server(name)]);
 });

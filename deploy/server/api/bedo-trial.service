@@ -1,0 +1,34 @@
+[Unit]
+Description=Bedo Family, trial: the whole site on a copy of its database
+Requires=bedo-trial.socket
+After=bedo-trial.socket bedo-db.service
+
+[Service]
+User=bedo-trial
+Group=bedo-trial
+# For the database's socket. The folders of the copies are shut, below.
+SupplementaryGroups=bedo-db
+EnvironmentFile=/run/bedo-trial/program.env
+ExecStart=@RELEASE@/node @RELEASE@/dist/trial/main.js
+TimeoutStopSec=30
+
+# It works on real people's accounts. It has no network, so it cannot reach any of them, whatever is wrong in it.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+InaccessiblePaths=/etc/bedo-db -/var/lib/bedo-db
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bedo-trial/own
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# The websites on this server come first.
+Nice=5
+CPUQuota=400%
+MemoryMax=1G

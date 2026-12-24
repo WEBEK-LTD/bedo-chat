@@ -355,7 +355,7 @@ describe('a trial of the site on a copy (D-73)', () => {
     expect(problems).toEqual([]);
     expect(lines).toEqual([
       expect.stringMatching(/^TALK {4}two new people signed in and talked: a message is sent in \d+ ms and is with the other in \d+ ms; a photo too$/),
-      expect.stringMatching(/^PEOPLE {2}all 3 accounts open, with [3-9] chats; \d+ messages loaded; the app opens in \d+ ms \(the slowest one in \d+\)$/),
+      expect.stringMatching(/^PEOPLE {2}all 3 accounts open and can write, with [3-9] chats; \d+ messages loaded; the app opens in \d+ ms \(the slowest one in \d+\)$/),
       expect.stringMatching(/^FILES {3}all 1 photos and files that the chats and profiles show are here$/),
       expect.stringMatching(/^MANY {4}30 phones opened the app at the same moment: all had their chats after \d+ ms; \d+ messages in \d\.\d s, each in \d+ ms \(the slowest one in \d+\)$/),
     ]);
@@ -370,7 +370,7 @@ describe('a trial of the site on a copy (D-73)', () => {
     const second = await checkTrial({ ...options, phones: 5 });
     expect(second.problems).toEqual([
       'TALK: POST /v1/chats was answered with 500 (INTERNAL)',
-      expect.stringMatching(/^PEOPLE: (\d+) of \1 accounts did not open: \d+ times GET \/v1\/(folders|chats) was answered with 500 \(INTERNAL\)/),
+      expect.stringMatching(/^PEOPLE: (\d+) of \1 accounts did not open or could not write: \d+ times GET \/v1\/(folders|chats) was answered with 500 \(INTERNAL\)/),
       // Two: the photo that the first check sent is one of the trial by now.
       'FILES: 1 of 2 photos and files are not in the copy',
       'MANY: no account opened, so this was left out',

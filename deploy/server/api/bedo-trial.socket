@@ -1,0 +1,9 @@
+[Unit]
+Description=Bedo Family, trial: the way to its program
+
+[Socket]
+# systemd opens it, so nobody is refused while the program starts.
+ListenStream=/run/bedo-trial/program.sock
+SocketUser=bedo-trial
+SocketGroup=bedo-trial
+SocketMode=0660

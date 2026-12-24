@@ -15,8 +15,9 @@ import type { TrialFiles } from './files.js';
 
 /**
  * D-73: checks the trial on the owner's server the way phones use it, over the program's own socket: two made-up people
- * talk to each other, every account of the copy opens the app, every photo and file is there, and many phones come at
- * once. It says how many and how fast, and never what is in anybody's chats.
+ * talk to each other, every account of the copy opens the app and writes to one of them, every photo and file is there,
+ * and many phones come at once. It says how many and how fast, and never what is in anybody's chats. What it writes is
+ * gone afterwards: the trial's database is made anew.
  */
 export interface CheckOptions {
   env: ApiEnv;
@@ -230,6 +231,10 @@ export async function checkTrial(options: CheckOptions): Promise<CheckResult> {
             if (expected.get(account.id)?.some((id) => !shown.has(id))) throw new Error('a group or channel is missing');
             chats += opened.chats.length;
             messages += opened.messages;
+            if (two[0]) {
+              const chat = await ask<Chat>('POST', '/v1/chats', phone, { userId: two[0].id });
+              await ask('POST', `/v1/chats/${chat.id}/messages`, phone, { clientId: randomUUID(), text: 'Trial' });
+            }
             everybody.push(phone);
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
@@ -238,8 +243,8 @@ export async function checkTrial(options: CheckOptions): Promise<CheckResult> {
         }
       };
       await Promise.all(Array.from({ length: AT_THE_SAME_TIME }, work));
-      if (failed.size > 0) throw new Error(`${thousands(accounts.length - everybody.length)} of ${thousands(accounts.length)} accounts did not open: ${[...failed].map(([reason, count]) => `${count} times ${reason}`).join('; ')}`);
-      return `all ${thousands(accounts.length)} accounts open, with ${thousands(chats)} chats; ${thousands(messages)} messages loaded; the app opens in ${usual(times)} ms (the slowest one in ${slowest(times)})`;
+      if (failed.size > 0) throw new Error(`${thousands(accounts.length - everybody.length)} of ${thousands(accounts.length)} accounts did not open or could not write: ${[...failed].map(([reason, count]) => `${count} times ${reason}`).join('; ')}`);
+      return `all ${thousands(accounts.length)} accounts open${two[0] ? ' and can write' : ''}, with ${thousands(chats)} chats; ${thousands(messages)} messages loaded; the app opens in ${usual(times)} ms (the slowest one in ${slowest(times)})`;
     });
 
     await step('FILES', async () => {
@@ -249,6 +254,7 @@ export async function checkTrial(options: CheckOptions): Promise<CheckResult> {
         union all select ${STICKERS_BUCKET}, object_path, null from app.stickers
         union all select ${PROFILE_PHOTO_BUCKET}, photo_key, null from app.users where photo_key is not null
         union all select ${PROFILE_PHOTO_BUCKET}, photo_key, null from app.conversations where photo_key is not null and deleted_at is null`.execute(db);
+      if (rows.length === 0) return 'the chats and profiles of this copy show none';
       let missing = 0;
       for (const { bucket, name, size } of rows) {
         const found = await files.find(bucket, name);

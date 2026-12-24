@@ -1,0 +1,23 @@
+[Unit]
+Description=Bedo Family, trial: its link, through Cloudflare (this server calls out; no port is opened)
+After=bedo-trial-front.service
+
+[Service]
+DynamicUser=yes
+# Its settings are given here, so that those of another tunnel on this server are not used.
+ExecStart=/opt/bedo-api/cloudflared tunnel --no-autoupdate --config /run/bedo-trial/link.yml --url http://127.0.0.1:@PORT@
+
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+InaccessiblePaths=/etc/bedo-db -/var/lib/bedo-db /run/bedo-db /var/lib/bedo-trial
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+Nice=5
+CPUQuota=200%
+MemoryMax=512M

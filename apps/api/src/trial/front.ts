@@ -102,6 +102,11 @@ export function createFront({ program, proof, key, pages }: FrontOptions): http.
         }
         const site = `https://${pages.host}`;
         if (answer.headers.location?.startsWith(`${site}/`)) shown.location = answer.headers.location.slice(site.length);
+        // The pages may call their own address. That new messages come over it too (wss) has to be said for some phones.
+        const policy = answer.headers['content-security-policy'];
+        if (typeof policy === 'string' && /^[a-z0-9.-]+(?::\d+)?$/i.test(request.headers.host ?? '')) {
+          shown['content-security-policy'] = policy.replace("connect-src 'self'", `connect-src 'self' wss://${request.headers.host}`);
+        }
         response.writeHead(answer.statusCode ?? 502, shown);
         answer.pipe(response);
       },

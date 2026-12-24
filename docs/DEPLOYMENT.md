@@ -437,3 +437,7 @@ variable: Netlify tells the build its commit (`COMMIT_REF`), which is how the li
 The server calls `https://bedochat.com/api/v1/internal/copies/…` once a minute, always from its side. Should the name lead to
 the server itself (cPanel has a website of that name), it goes to Netlify's address from section 3 instead, and still only
 accepts the certificate of bedochat.com.
+
+**Trying the whole site there (D-73).** `bedo-api trial` runs the site's API on that server, on a copy of the newest copy,
+checks it with every account and makes a link for a phone when it is asked to. It can reach neither the live site's database
+nor anybody's phone, and leaves nothing behind: [the README](../deploy/server/README.md#try-the-whole-site-on-this-server).

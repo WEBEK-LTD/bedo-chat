@@ -6,8 +6,8 @@
 //
 // The folder has the certificate and one folder for every test, named like the first part of the address it is called by.
 // A test talks to it with files in there. It writes: code (the code that is open now), wanted (a copy is asked for), away
-// (the site is down), mended (every file is as it should be). It reads: token, calls.log, files.log, reports.log and
-// problems.log.
+// (the site is down), mended (every file is as it should be). It reads: token, calls.log, files.log, reports.log,
+// pages.log and problems.log.
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -60,6 +60,12 @@ const server = createServer({ cert: readFileSync(path.join(root, 'site.crt')), k
     }
     if (name.startsWith('busy/') && first) return void response.writeHead(503).end();
     return void response.writeHead(200, head).end(right);
+  }
+
+  // A page of the site, for the trial (D-73), which shows the site's pages as its own.
+  if (request.method === 'GET' && request.url === '/') {
+    note('pages.log', JSON.stringify(request.headers));
+    return void response.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'live=1' }).end('<html>The page of the site</html>');
   }
 
   const route = /^\/api\/v1\/internal\/copies\/(\w+)$/.exec(request.url)?.[1];

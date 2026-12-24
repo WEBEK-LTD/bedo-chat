@@ -1,0 +1,28 @@
+[Unit]
+Description=Bedo Family, trial: its front, which shows the site's pages and passes the rest on to the program
+After=bedo-trial.socket
+
+[Service]
+# A user that exists only while it runs. It has a network, and therefore neither the database nor the program's keys.
+DynamicUser=yes
+SupplementaryGroups=bedo-trial
+EnvironmentFile=/run/bedo-trial/front.env
+Environment=NODE_EXTRA_CA_CERTS=/etc/pki/tls/certs/ca-bundle.crt
+ExecStart=@RELEASE@/node @RELEASE@/dist/trial/front-main.js
+Restart=on-failure
+RestartSec=1
+
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+InaccessiblePaths=/etc/bedo-db -/var/lib/bedo-db /run/bedo-db /var/lib/bedo-trial
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+Nice=5
+CPUQuota=200%
+MemoryMax=512M

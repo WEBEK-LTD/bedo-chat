@@ -78,6 +78,54 @@ The database has no network port; only root and the system user `bedo-db` can op
 and two cores, a copy 1 GB. The old database shuts an address out after several refused sign-ins, so the installer never
 signs in there, and after a refused one `bedo-copy` waits ten minutes.
 
+## Try the whole site on this server
+
+`api/install.sh` brings the site's own program here (D-73): the one that answers what the website and the apps ask, made
+on the server from this source. `bedo-api trial` runs it on a copy of the newest copy of the database, checks it with every
+account in it, and makes a link to try it on a phone. The live site, its database and the copies stay as they are, and
+nothing runs when no trial does.
+
+In WHM → Terminal, as root, on a server that has a complete copy already, with the commit to try in place of `COMMIT`:
+
+```bash
+rm -rf /root/bedo-api && mkdir -p /root/bedo-api && curl -fsSL https://codeload.github.com/WEBEK-LTD/bedo-chat/tar.gz/COMMIT | tar xz -C /root/bedo-api --strip-components=1 && bash /root/bedo-api/deploy/server/api/install.sh
+```
+
+It takes two or three minutes and ends with a trial. Later ones: `bedo-api trial`.
+
+1. **A database of the trial's own** is made from the newest copy, and `trial.sql` takes out of it what leads to people or
+   belongs to the live site alone: the phones that get notifications, the keys of WhatsApp, GIPHY and notifications, the
+   authenticator secrets, links that set passwords, and every sign-in. The photos and files of the copy come along.
+2. **The program** starts without any network. It can reach nobody, whatever is wrong in it: a code for signing in is a
+   line in this window instead of a WhatsApp, notifications are off, and photos, files and the signals of new messages
+   stay in the program.
+3. **The check** uses it as phones do, and says four things: `TALK` (two made-up people sign in, write to each other and
+   send a photo), `PEOPLE` (every account of the copy opens the app and has its groups), `FILES` (every photo and file that
+   the chats and profiles show is there) and `MANY` (200 phones open the app at the same moment, then ten people write as
+   fast as they can). It says how many and how fast, and never what is in anybody's chats. Then the database is made anew.
+4. **A link**, after a yes: `https://<words>.trycloudflare.com/trial/open/<key>`. It shows the pages of the live site with
+   the trial behind them. The server calls Cloudflare for it, so no port is opened. Without the key in the link there is
+   nothing to see. Only admins, and numbers that have no account yet, can sign in: the codes of students are not shown.
+
+The trial ends with Ctrl-C, when the window is closed, with `bedo-api trial stop` from another window, and after four hours
+at the latest. Then its database, its files, its keys and its units are gone. (Only a restart of the server in the middle of
+one leaves its database behind: `bedo-api trial stop`.)
+
+| Where | What |
+| --- | --- |
+| `/opt/bedo-api` | Node.js, the program (this one and the one before), `cloudflared`, and the command. Nothing with another checksum than the one in `install.sh` is opened, and the program is made by a user that exists only meanwhile and can write in one folder |
+| `/usr/local/bin/bedo-api` | a link to the command |
+| the system user `bedo-trial` | the program and its check work as this user |
+| only during a trial | the database and the role `bedo_trial` and `bedo-trial`, one line in `/etc/bedo-db/pg_hba.conf`, `/var/lib/bedo-trial` (photos, files, codes), `/run/bedo-trial` (keys), and the units `bedo-trial*` in `/run/systemd/system` |
+
+To remove it again; the copies stay:
+
+```bash remove-api
+bedo-api trial stop
+rm -rf /opt/bedo-api /usr/local/bin/bedo-api /run/bedo-trial.lock /root/bedo-api
+userdel bedo-trial
+```
+
 ## Remove it again
 
 This deletes the copies on this server too. The live database at Supabase is not touched.
@@ -101,3 +149,8 @@ installing again, a restart, cleaning up and removing; copies that are cut off, 
 one row, one counter, one function or one right; connecting with the dashboard, the button, a site that is away; photos and
 files that arrive wrong, cut off or not at all, or while the server is shut down; a full disk; a server with CSF, a
 PostgreSQL and a website of the same name of its own; releases 8, 9 and 10. `test/site.mjs` plays the site there and checks every call with the rules of `packages/contracts`.
+
+The trial has parts of its own (`trial`, `trial_eight`, `trial_ten`): installing it, the check, a link used by a phone, who
+gets a code, what the program and its front can reach, and every way in which a trial ends, also by a killed window or a
+restart of the server. `cloudflared` is fetched and checked there, but never started: `test/tunnel.mjs` plays it, so no test
+is ever on the internet.

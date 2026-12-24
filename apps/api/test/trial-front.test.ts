@@ -46,7 +46,7 @@ beforeAll(async () => {
     if (request.url === '/moved') return void response.writeHead(308, { location: 'https://site.test/login?x=1' }).end();
     if (request.url === '/outside') return void response.writeHead(302, { location: 'https://site.test.evil/x' }).end();
     if (request.url === '/same' && request.headers['if-none-match'] === '"1"') return void response.writeHead(304, { etag: '"1"' }).end();
-    response.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-security-policy': "default-src 'self'", 'set-cookie': 'live=1', 'x-nf-request-id': '1', etag: '"1"' }).end(PAGE);
+    response.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-security-policy': "default-src 'none'; connect-src 'self' https://x.supabase.co", 'set-cookie': 'live=1', 'x-nf-request-id': '1', etag: '"1"' }).end(PAGE);
   });
   await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve));
   program = http.createServer((request, response) => {
@@ -101,11 +101,14 @@ describe('the front of the trial (D-73)', () => {
     const answer = await ask('/chats/1?x=2', { headers: { cookie: 'session=secret', authorization: 'Bearer secret', 'accept-encoding': 'gzip', 'next-router-state-tree': 'tree', rsc: '1', referer: 'https://words.trycloudflare.com/', 'x-forwarded-for': '198.51.100.4' } });
     expect(answer.status).toBe(200);
     expect(answer.body.equals(PAGE)).toBe(true);
-    expect(answer.headers).toMatchObject({ 'content-encoding': 'gzip', 'content-security-policy': "default-src 'self'", etag: '"1"' });
+    // New messages come over the trial's own address too, which not every phone takes from 'self'.
+    const policy = "default-src 'none'; connect-src 'self' wss://words.trycloudflare.com https://x.supabase.co";
+    expect(answer.headers).toMatchObject({ 'content-encoding': 'gzip', 'content-security-policy': policy, etag: '"1"' });
     expect(answer.headers['set-cookie']).toBeUndefined();
     expect(answer.headers['x-nf-request-id']).toBeUndefined();
     expect(atSite[0]!.url).toBe('/chats/1?x=2');
     expect({ ...atSite[0]!.headers }).toEqual({ host: 'site.test', 'accept-encoding': 'gzip', 'next-router-state-tree': 'tree', rsc: '1', connection: 'keep-alive' });
+    expect((await ask('/', { headers: { host: "x; script-src 'unsafe-inline'" } })).headers['content-security-policy']).not.toContain('unsafe-inline');
     expect((await ask('/same', { headers: { 'if-none-match': '"1"' } })).status).toBe(304);
     expect(atProgram.length).toBe(0);
   });

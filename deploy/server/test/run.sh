@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests of the installer and of the copies, on clean servers in containers. Needs Docker, internet and `pnpm build`.
 #
-#   bash deploy/server/test/run.sh                 every part, all at the same time (about two minutes)
+#   bash deploy/server/test/run.sh                 every part (the copies' parts at the same time, then the trial's)
 #   bash deploy/server/test/run.sh copies cuts     only these parts
 #
 # Every part has a new AlmaLinux with systemd and an old database of its own, made from the project's migrations and
@@ -51,6 +51,7 @@ server() { # server <release>: a clean server for this part
   docker run -d --name "$SERVER" --hostname host.example.test --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
     --tmpfs /run --tmpfs /tmp:exec --add-host "old.example.test:$(cat "$WORK/old.address")" \
     --add-host "$PART.site.example.test:${SITE_IS_AT:-$(cat "$WORK/site.address")}" --add-host "files.example.test:$(cat "$WORK/site.address")" \
+    --add-host words-of-the-test.trycloudflare.com:127.0.0.1 \
     "$image" /sbin/init > /dev/null
   for _ in $(seq 1 100); do [[ $(on systemctl is-system-running 2> /dev/null) =~ running|degraded ]] && break; nap 0.2; done
   docker cp -q "$WORK/ca.crt" "$SERVER:/etc/pki/ca-trust/source/anchors/test.crt"
@@ -84,6 +85,12 @@ let_in() { # the owner's file, with the lines of this server: the read-only user
     sed -e "s/'bedo_copy'/'$name'/g" -e "s/\([^']\)bedo_copy\b\([^.]\)/\1\"$name\"\2/g" | old > /dev/null
 }
 copies() { new -d postgres -c "select string_agg(datname, ' ' order by datname) from pg_database where datname ~ '^bedo_[0-9]{8}_'"; }
+listening() { # the ports that something on the server listens on, and who can reach them
+  on cat /proc/net/tcp /proc/net/tcp6 | node -e '
+    const lines = require("fs").readFileSync(0, "utf8").split("\n").map((line) => line.trim().split(/\s+/)).filter(([, , , state]) => state === "0A");
+    const ports = lines.map(([, local]) => local.split(":")).map(([address, port]) => `${parseInt(port, 16)} ${/^(0100007F|0{24}01000000)$/.test(address) ? "this server" : "everybody"}`);
+    console.log([...new Set(ports)].sort().join("\n"))'
+}
 at_rest() { until_true 600 on sh -c 'case $(systemctl show -p ActiveState --value bedo-copy) in inactive | failed) ;; *) exit 1 ;; esac'; }
 unfinished() { new -d postgres -c "select count(*) from pg_database where datname ~ '^bedo_new_'"; }
 same_as_text() { # same_as_text <names>: the newest of these databases still is what its text file says
@@ -119,6 +126,73 @@ find . -type f -printf '%s\n' | awk '{ sum += $1 } END { print NR, sum + 0 }'
 END
 }
 
+# --- the trial (D-73): ../api ------------------------------------------------------------------------------------------
+
+TRIAL_AT=https://words-of-the-test.trycloudflare.com
+
+bring_source() { # the whole source, as the line of the README fetches it
+  (cd "$ROOT" && git ls-files -z -c -o --exclude-standard | tar --null -T - -c) |
+    docker exec -i "$SERVER" sh -c 'rm -rf /root/bedo-api && mkdir /root/bedo-api && tar -C /root/bedo-api -x --no-same-owner'
+}
+# shellcheck disable=SC2120 # some parts need no options
+install_api() { # install_api [docker options]
+  local values
+  mapfile -t values < <(test_values)
+  docker exec "${values[@]}" "$@" "$SERVER" bash -c "umask ${MASK:-022}; exec bash /root/bedo-api/deploy/server/api/install.sh"
+}
+with_photos_in_chats() { # photos that chats and profiles show, and an admin; in the old database, before the copy
+  old << 'SQL'
+insert into storage.objects (bucket_id, name, metadata)
+select 'chat-media', name, storage.record(name) from (select format('photo/%s-0000-4000-8000-%s.jpg', lpad(n::text, 8, '0'), lpad(n::text, 12, '0')) as name from generate_series(1, 20) n) f;
+insert into app.files (owner_id, kind, mime_type, size_bytes, object_path, status, ready_at)
+select (select id from app.users order by phone limit 1), 'photo', 'image/jpeg', (metadata->>'size')::int, name, 'ready', now() from storage.objects where name like 'photo/%';
+update app.users set photo_key = '2/4-photo.jpg' where phone = '+61400000001';
+insert into app.admin_accounts (phone, name, role, password_hash)
+values ('+61400000002', 'Admin', 'super_admin', extensions.crypt(encode(extensions.digest('the password of the admin', 'sha256'), 'base64'), extensions.gen_salt('bf', 12)));
+insert into app.sessions (user_id, refresh_hash, platform, expires_at) select id, md5(id::text) || md5(phone), 'ios', now() + interval '90 days' from app.users;
+insert into app.push_subscriptions (user_id, session_id, endpoint, p256dh, auth) select user_id, id, 'https://push.example.test/' || id, 'key', 'auth' from app.sessions;
+SQL
+}
+play_the_tunnel() { # another program in place of cloudflared, which leads only this server to the trial
+  on mkdir -p /opt/bedo-api/test
+  docker cp -q "$HERE/tunnel.mjs" "$SERVER:/opt/bedo-api/test/tunnel.mjs"
+  docker cp -q "$WORK/tunnel.crt" "$SERVER:/opt/bedo-api/test/tunnel.crt"
+  docker cp -q "$WORK/tunnel.key" "$SERVER:/opt/bedo-api/test/tunnel.key"
+  docker cp -q "$HERE/window.py" "$SERVER:/root/window.py"
+  script << 'END'
+chmod 755 /opt/bedo-api/test; chmod 644 /opt/bedo-api/test/*
+printf '%s\n' '#!/bin/bash' 'exec /opt/bedo-api/newest/node /opt/bedo-api/test/tunnel.mjs "$@"' > /opt/bedo-api/cloudflared
+sysctl -qw net.ipv4.ip_unprivileged_port_start=0
+END
+}
+window() { # window <name> <command...>: the owner runs a command in a terminal of its own
+  local name=$1
+  shift
+  docker exec -d -e TERM=xterm -e BEDO_TRIAL_PATIENCE=1 -e "BEDO_TRIAL_TIME=${LONGEST:-4h}" "$SERVER" \
+    sh -c 'exec "$(command -v python3 || echo /usr/libexec/platform-python)" -I /root/window.py "$@"' window "/root/$name" "$@"
+}
+shown() { on sh -c "cat /root/$1/shown 2> /dev/null | tr -d '\r'"; }
+# shellcheck disable=SC2059 # the keys are written as printf knows them
+types() { printf "$2" | docker exec -i "$SERVER" sh -c "cat > /root/$1/typing && mv /root/$1/typing /root/$1/type"; } # types <window> <keys>
+the_link() { shown "$1" | grep -oE "$TRIAL_AT/trial/open/[0-9a-f]{32}"; }
+visit() { # visit <path> [options of curl]: with the link, as a phone does
+  local path=$1
+  shift
+  on curl -q -sS -b /root/cookies -c /root/cookies -H 'content-type: application/json' -H 'x-bedo-csrf: 1' -H "origin: $TRIAL_AT" "$@" "$TRIAL_AT$path"
+}
+ask_for_code() { visit /api/v1/auth/otp/request -d "{\"phone\":\"$1\"}"; }
+no_trial_left() {
+  is "$(script <<< 'ls -d /var/lib/bedo-trial /run/bedo-trial /run/systemd/system/bedo-trial* /var/cache/bedo-api-build /var/cache/private/bedo-api-build /opt/bedo-api/.new 2> /dev/null; systemctl list-units --all --no-legend "bedo-trial*" "bedo-api*"; pgrep -u bedo-trial; grep trial /etc/bedo-db/pg_hba.conf' || true)" '' &&
+    is "$(new -d postgres -c "select count(*) from pg_database where datname like 'bedo_trial%'" -c "select count(*) from pg_roles where rolname like 'bedo_trial' or rolname = 'bedo-trial'" | tr '\n' ' ')" '0 0 '
+}
+over() { # over <window>: the trial in it has ended, and nothing of it is left
+  until_true 600 on test -e "/root/$1/exit" && no_trial_left
+}
+no_api_left() {
+  no_trial_left && is "$(script <<< 'ls -d /opt/bedo-api /usr/local/bin/bedo-api /root/bedo-api 2> /dev/null; getent passwd bedo-trial' || true)" ''
+}
+remove_api() { script <<< "$(sed -n '/^```bash remove-api/,/^```/{//!p}' "$HERE/../README.md")"; }
+
 # --- the parts ---------------------------------------------------------------------------------------------------------
 
 part_copies() { # install, copy while people write, install again, restart, clean up, remove
@@ -126,7 +200,7 @@ part_copies() { # install, copy while people write, install again, restart, clea
   server 9
   check 'the installer finishes' install_it
   check 'the new database runs' on systemctl is-active bedo-db
-  check 'it has no network port' says 'none' script <<< 'ss -Hltnp | grep postgres || echo none'
+  check 'it has no network port' is "$(listening)" ''
   check 'another user of the server cannot reach it' says 'Permission denied' \
     on runuser -u nobody -- env LD_LIBRARY_PATH=/opt/bedo-db/pgsql/lib /opt/bedo-db/pgsql/bin/psql -h /run/bedo-db -U postgres -c 'select 1'
   check 'nobody but root and bedo-db can read the key and the copies' is "$(on stat -c '%a %U' /etc/bedo-db/old-database.pass /etc/bedo-db /var/lib/bedo-db | tr '\n' ' ')" '600 bedo-db 750 root 700 bedo-db '
@@ -589,6 +663,209 @@ part_ten() { # the same on release 10, with the line that the dashboard shows, w
   check 'a copy takes longer: the installer does not go on' says 'a copy is being taken right now' install_it
 }
 
+part_trial() { # the whole site on this server, on a copy: installed, checked, opened with a link, ended in every way (D-73)
+  local copy answer before release link pid
+  server 9
+  bring_source
+  api_untouched() { is "$(script <<< 'ls -d /opt/bedo-api /var/lib/bedo-trial /usr/local/bin/bedo-api 2> /dev/null; getent passwd bedo-trial' || true)" ''; }
+  check 'without the copies on this server: refuses' says 'the copies of the database have to be on this server first' install_api
+  install_it > "$WORK/$PART.install" 2>&1 || bad 'the installer of the copies finishes'
+  with_photos_in_chats
+  let_in
+  check 'connected with the dashboard' says 'CONNECTED' connect_it
+  check 'without a complete copy: refuses' says 'there is no complete copy here yet' install_api
+  check 'a copy is complete' says 'COMPLETE' on bedo-copy now
+  check 'too little space: refuses' says 'less than 999999999 MB are free' install_api -e BEDO_WANTED_MB=999999999
+  check 'and nothing was changed by any of them' api_untouched
+  remember_copies
+  copy=${FIRST##* }
+  before=$(script <<< 'sha256sum /etc/bedo-db/*; systemctl show bedo-db bedo-ask -p MainPID')
+
+  # The line of the README.
+  answer=$(install_api 2>&1 || true)
+  printf '%s\n' "$answer" > "$WORK/$PART.first"
+  check 'the installer finishes, and shows what the check found' says 'Please send everything between these two lines' echo "$answer"
+  check 'nothing was wrong' is "$(grep -E 'PROBLEM|STOPPED|did not come' <<< "$answer")" ''
+  check 'two people talked' says 'TALK    two new people signed in and talked' echo "$answer"
+  check 'every account of the copy opened' says "PEOPLE  all $(old -c 'select count(*) from app.users') accounts open and can write, with $(old -c "select to_char(count(*), 'FM999,999') from app.conversation_members") chats" echo "$answer"
+  check 'every photo is there' says 'FILES   all 21 photos and files' echo "$answer"
+  check 'and 200 phones at once' says 'MANY    200 phones opened the app at the same moment' echo "$answer"
+  check 'it says which program and which copy that was' says "$(on sh -c 'basename "$(readlink /opt/bedo-api/newest)"'), $copy: 417 users" echo "$answer"
+  check 'nobody at the keyboard: no link is made' says 'No link was made' echo "$answer"
+  check 'the trial is over, and nothing of it is left' no_trial_left
+  check 'the copies and their settings are as they were' is "$(script <<< 'sha256sum /etc/bedo-db/*; systemctl show bedo-db bedo-ask -p MainPID')" "$before"
+  check 'the copy too' nothing_changed
+  check 'root owns the program, and nobody else can change it' is "$(on sh -c 'find -L /opt/bedo-api -maxdepth 6 \( ! -user root -o -perm /022 \) ! -type l | head -n 3')" ''
+
+  # With a link, from a phone.
+  play_the_tunnel
+  window first bedo-api trial
+  check 'it asks before it makes a link' until_true 1800 says 'Type yes or no: ' shown first
+  check 'until then nothing listens for one' is "$(listening)" ''
+  types first 'yes\n'
+  check 'the answer yes: the link' until_true 600 the_link first
+  link=$(the_link first)
+  check 'without the key there is nothing' is "$(on curl -q -sS -w ' %{http_code}' "$TRIAL_AT/")" $'There is nothing here.\n 404'
+  check 'nor for the API' is "$(on curl -q -sS -o /dev/null -w '%{http_code}' "$TRIAL_AT/api/health/ready")" 404
+  check 'the link opens it' is "$(visit "${link#"$TRIAL_AT"}" -o /dev/null -w '%{http_code} %{redirect_url}')" "303 $TRIAL_AT/"
+  check 'with the pages of the site' is "$(visit /)" '<html>The page of the site</html>'
+  check 'which hears nothing about the visitor' is "$(grep -cE 'cookie|198\.51\.100\.7|trycloudflare' "$SITE/pages.log")" 0
+  check 'and with an API of its own' says '"status":"ok"' visit /api/health/ready
+  check 'a new number asks for a code' says '"accepted"' ask_for_code +201000000001
+  check 'which is shown in the window' until_true 100 says 'WhatsApp to +201000000001: Your Bedo Family verification code is: ' shown first
+  check 'an admin asks for one' says '"accepted"' ask_for_code +61400000002
+  check 'it is shown too' until_true 100 says 'WhatsApp to +61400000002: ' shown first
+  check 'a student asks for one' says '"accepted"' ask_for_code +61400000003
+  check 'it is not shown' until_true 100 says 'was asked for. It is not shown: only admins and new numbers' shown first
+  check 'the admin signs in to the dashboard: the window has the code of the authenticator' says 'Authenticator code for the Admin Dashboard: ' eval \
+    'visit /api/v1/admin/auth/password/login -d "{\"phone\":\"+61400000002\",\"password\":\"the password of the admin\"}"; nap 1; shown first'
+
+  # What is around it.
+  pid=$(on systemctl show -p MainPID --value bedo-trial)
+  check 'the program has no network at all' is "$(on nsenter -t "$pid" -n cat /proc/net/dev | grep -c :)" 1
+  check 'nor a way to the copies and their keys' is "$(on nsenter -t "$pid" -m -S "$(on id -u bedo-trial)" -G "$(on id -g bedo-db)" sh -c 'cat /etc/bedo-db/* /var/lib/bedo-db/* 2> /dev/null | wc -c')" 0
+  check 'the front has no way to the database' is "$(on nsenter -t "$(on systemctl show -p MainPID --value bedo-trial-front)" -m sh -c 'find /run/bedo-db /var/lib/bedo-trial /etc/bedo-db /var/lib/bedo-db -mindepth 1 | wc -l')" 0
+  check 'others on this server cannot read its keys' is "$(on runuser -u nobody -- sh -c 'cat /run/bedo-trial/* 2> /dev/null | grep -vc "^no-autoupdate"' || true)" 0
+  check 'nor talk to the program' says 'Permission denied' on runuser -u nobody -- python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).connect("/run/bedo-trial/program.sock")'
+  check 'only this server reaches the port of the front' is "$(listening)" $'443 everybody\n47600 this server' # 443 is the test's own
+  check 'nothing in it leads to the phones and keys of the live site' is "$(new -d bedo_trial -c "select (select count(*) from app.push_subscriptions), (select count(*) from app.push_keys), (select count(*) from app.sessions where revoked_at is null and platform = 'ios'), (select count(*) from app.otp_settings where waabek_api_key_enc is not null)")" '0|0|0|0'
+  check 'which are in the copy as before' test "$(new -d "$copy" -c 'select count(*) from app.push_subscriptions')" = 417
+  check 'a second window: refuses' says 'a trial is running in another window' on bedo-api trial
+  check 'and the first one goes on' says '"status":"ok"' visit /api/health/ready
+  check 'a copy can be taken meanwhile' says 'COMPLETE' on bedo-copy now
+  check 'and the trial goes on' says '"status":"ok"' visit /api/health/ready
+  remember_copies
+  types first '\003'
+  check 'Ctrl-C: the trial is over, and nothing of it is left' over first
+  check 'it says so' says 'The trial is over, and nothing of it is left on this server.' shown first
+  check 'the link leads nowhere' is "$(on curl -q -sS "$TRIAL_AT/" 2>&1 | grep -c 'Failed to connect\|refused')" 1
+  check 'the copies are as they were' nothing_changed
+
+  # Every other end.
+  window closed bedo-api trial
+  until_true 1800 says 'Type yes or no: ' shown closed
+  types closed 'yes\n'
+  until_true 600 the_link closed
+  on pkill -KILL -f window.py
+  check 'the window is closed: nothing of the trial is left' until_true 600 no_trial_left
+
+  window killed bedo-api trial
+  until_true 1800 says 'Type yes or no: ' shown killed
+  types killed 'yes\n'
+  until_true 600 the_link killed
+  on pkill -KILL -f 'bedo-api trial'
+  link=$(the_link killed)
+  visit "${link#"$TRIAL_AT"}" > /dev/null
+  check 'killed: the trial is still there' says '"status":"ok"' visit /api/health/ready
+  check 'until it is told to stop' says 'Nothing of a trial is left' on bedo-api trial stop
+  check 'nothing of it is left' no_trial_left
+
+  window asked bedo-api trial
+  until_true 1800 says 'Type yes or no: ' shown asked
+  check 'stopped from another window while it asks' says 'Nothing of a trial is left' on bedo-api trial stop
+  check 'it ends there, and nothing of it is left' over asked
+
+  LONGEST=45s
+  window forgotten bedo-api trial
+  until_true 1800 says 'Type yes or no: ' shown forgotten
+  types forgotten 'yes\n'
+  check 'forgotten: after its time it ends by itself, and nothing of it is left' over forgotten
+
+  LONGEST=4h
+  on touch /opt/bedo-api/test/fail
+  window refused bedo-api trial
+  until_true 1800 says 'Type yes or no: ' shown refused
+  types refused 'yes\n'
+  check 'no link can be made: nothing is left' over refused
+  check 'and it says why' says 'failed to request quick Tunnel' shown refused
+}
+
+part_trial_eight() { # the same on release 8, where root also has a strict umask; without the dashboard, so without photos
+  server 8
+  MASK=077
+  bring_source
+  install_it > "$WORK/$PART.install" 2>&1 || bad 'the installer of the copies finishes'
+  let_in
+  check 'a copy is complete' says 'COMPLETE' on bedo-copy now
+  remember_copies
+  script << 'END'
+cd /root/bedo-api/deploy/server/api
+cp install.sh /root/install.sh
+sed -i -E 's/^(NODE_SHA256=).{4}/\10000/' install.sh
+END
+  check 'something else in place of Node.js: refuses' says 'is not what it has to be. Nothing of it was used' install_api
+  check 'and opened nothing of it' is "$(on ls -A /opt/bedo-api/node)" ''
+  on cp /root/install.sh /root/bedo-api/deploy/server/api/install.sh
+  check 'the installer finishes, and the check finds nothing wrong' is "$(install_api 2>&1 | tee "$WORK/$PART.first" | grep -E 'PROBLEM|STOPPED|did not come|^Nothing in these lines')" 'Nothing in these lines is secret.'
+  check 'nothing of the trial is left' no_trial_left
+  play_the_tunnel
+  window first bedo-api trial
+  until_true 1800 says 'Type yes or no: ' shown first
+  types first 'yes\n'
+  check 'the link' until_true 600 the_link first
+  link=$(the_link first)
+  visit "${link#"$TRIAL_AT"}" > /dev/null
+  check 'opens the pages of the site' is "$(visit /)" '<html>The page of the site</html>'
+  ask_for_code +201000000001 > /dev/null
+  check 'and a code is shown in the window' until_true 100 says 'WhatsApp to +201000000001: ' shown first
+  types first '\003'
+  check 'Ctrl-C: the trial is over, and nothing of it is left' over first
+  check 'the copies are as they were' nothing_changed
+  check 'the lines of the README remove it' remove_api
+  check 'nothing of it is left' no_api_left
+  check 'the copies are still there' says 'COMPLETE' on bedo-copy now
+}
+
+part_trial_ten() { # the same on release 10; a program that cannot be made; again and again; a restart in the middle
+  local answer release
+  server 10
+  bring_source
+  install_it > "$WORK/$PART.install" 2>&1 || bad 'the installer of the copies finishes'
+  let_in
+  connect_it > /dev/null
+  check 'a copy is complete' says 'COMPLETE' on bedo-copy now
+  on sh -c 'cp /root/bedo-api/apps/api/src/app.ts /root/app.ts; echo "const broken: number = \"text\";" >> /root/bedo-api/apps/api/src/app.ts'
+  check 'a program that cannot be made: says why' says "error TS2322: Type 'string' is not assignable to type 'number'" install_api
+  check 'and that it stopped' is "$(on ls -A /opt/bedo-api/releases)" ''
+  on cp /root/app.ts /root/bedo-api/apps/api/src/app.ts
+  answer=$(install_api 2>&1 | tee "$WORK/$PART.first" || true)
+  check 'the installer finishes, and the check finds nothing wrong' is "$(grep -E 'PROBLEM|STOPPED|did not come|^Nothing in these lines' <<< "$answer")" 'Nothing in these lines is secret.'
+  release=$(on readlink /opt/bedo-api/newest)
+  script "$release" << 'END'
+for number in 1 2 3; do cp -a "$1" "/opt/bedo-api/releases/00000000000$number"; touch -d "$number days ago" "/opt/bedo-api/releases/00000000000$number"; done
+mkdir -p /opt/bedo-api/node/20.0.0/bin
+END
+
+  # The installer again, while a copy is being taken: a table that is locked for a moment makes it long enough.
+  (old -c 'begin; lock table audit.security_events in access exclusive mode; select pg_sleep(12); commit' > /dev/null) &
+  nap 0.5
+  on systemctl start --no-block bedo-copy
+  nap 1
+  answer=$(install_api 2>&1 || true)
+  wait
+  check 'again: everything is here already' is "$(grep -c 'already here' <<< "$answer")" 3
+  check 'the trial waits for the copy that is being taken' says 'A copy is being taken right now. The trial begins when it is done.' echo "$answer"
+  check 'and begins with it' says "$(copies | sed 's/.* //'): 417 users" echo "$answer"
+  check 'this program and the one before it stay, and the Node.js that they need' is "$(on sh -c 'ls -A /opt/bedo-api/releases /opt/bedo-api/node | sort | grep . | tr "\n" " "')" "$(printf '%s\n' /opt/bedo-api/node: /opt/bedo-api/releases: 000000000001 "${release##*/}" "$(sed -n 's/^NODE=//p' "$HERE/../api/install.sh")" | sort | tr '\n' ' ')"
+
+  # The server is restarted in the middle of a trial.
+  play_the_tunnel
+  window first bedo-api trial
+  until_true 1800 says 'Type yes or no: ' shown first
+  types first 'yes\n'
+  check 'a trial with a link' until_true 600 the_link first
+  docker restart -t 20 "$SERVER" > /dev/null
+  for _ in $(seq 1 100); do on systemctl is-active bedo-db > /dev/null 2>&1 && break; nap 0.2; done
+  check 'after a restart of the server nothing of the trial runs' is "$(on systemctl list-units --all --no-legend 'bedo-trial*')" ''
+  check 'what it left behind goes' says 'Nothing of a trial is left' on bedo-api trial stop
+  check 'all of it' no_trial_left
+  check 'and there can be another one' says 'Nothing in these lines is secret' on bedo-api trial
+  check 'the lines of the README remove it' remove_api
+  check 'nothing of it is left' no_api_left
+  check 'then the lines of the README for the copies' remove_it
+  check 'nothing at all is left' nothing_left
+}
+
 # --- all of it ---------------------------------------------------------------------------------------------------------
 
 if [ "${1:-}" = part ]; then
@@ -599,8 +876,9 @@ if [ "${1:-}" = part ]; then
   exit
 fi
 
-parts=("$@")
-[ $# -gt 0 ] || parts=(copies cuts changes care eight ten)
+# Those of the trial make the program, which keeps the computer busy, so they come after the others.
+rounds=('copies cuts changes care eight ten' 'trial trial_eight trial_ten')
+[ $# = 0 ] || rounds=("$*")
 clean_up() {
   [ -n "${BEDO_TEST_KEEP:-}" ] || docker ps -aq --filter "name=^$RUN-" | xargs -r docker rm -f > /dev/null 2>&1 || true
 }
@@ -615,6 +893,8 @@ trap clean_up EXIT
   mkdir site
   openssl req -newkey rsa:2048 -nodes -subj '/CN=site.example.test' -keyout site/site.key -out site.csr
   openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile <(echo 'subjectAltName=DNS:*.site.example.test,DNS:files.example.test') -out site/site.crt
+  openssl req -newkey rsa:2048 -nodes -subj '/CN=words-of-the-test.trycloudflare.com' -keyout tunnel.key -out tunnel.csr
+  openssl x509 -req -in tunnel.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile <(echo 'subjectAltName=DNS:words-of-the-test.trycloudflare.com') -out tunnel.crt
   mkdir -m 700 gpg
   gpg --homedir gpg --batch --passphrase '' --quick-gen-key 'Somebody Else <else@example.test>' rsa2048 sign never
   gpg --homedir gpg --armor --export > other-key.asc
@@ -631,11 +911,13 @@ docker exec -i "$RUN-old" psql -U postgres -X -q -d old < "$HERE/old-database.sq
 docker run -d --name "$RUN-site" --user "$(id -u):$(id -g)" -v "$ROOT:/repo:ro" -v "$WORK/site:/site" node:24-slim node /repo/deploy/server/test/site.mjs /site > /dev/null
 docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$RUN-site" > "$WORK/site.address"
 
-running=()
-for name in "${parts[@]}"; do
-  bash "$HERE/run.sh" part "$name" 2>&1 &
-  running+=($!)
+for round in "${rounds[@]}"; do
+  running=()
+  for name in $round; do
+    bash "$HERE/run.sh" part "$name" 2>&1 &
+    running+=($!)
+  done
+  for one in "${running[@]}"; do wait "$one" || touch "$WORK/failed"; done
 done
-for one in "${running[@]}"; do wait "$one" || touch "$WORK/failed"; done
 if [ -e "$WORK/failed" ]; then echo "Something is NOT ok. The files are in $WORK"; exit 1; fi
 echo 'Everything is ok.'

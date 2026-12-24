@@ -20,6 +20,7 @@ from app.conversations c, generate_series(1, 140) n, lateral (select timestamptz
 update app.conversations set last_seq = 140, last_message_at = now();
 insert into app.update_log (user_id, seq, kind, data)
 select u.id, n, 'message.new', jsonb_build_object('n', n, 'text', 'تحديث') from app.users u, generate_series(1, 188) n;
+insert into app.user_sync_state (user_id, last_seq) select user_id, max(seq) from app.update_log group by user_id;
 insert into app.site_checks (kind, ok, database_ms, checked_at)
 select 'heartbeat', true, random() * 9, now() - n * interval '1 minute' from generate_series(1, 43214) n;
 -- Supabase's own records of the photos and files. site.mjs hands the files out; both know what they are made of. The

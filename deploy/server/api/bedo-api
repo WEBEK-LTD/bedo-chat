@@ -1,0 +1,287 @@
+#!/bin/bash
+# bedo-api: the whole Bedo Family site on this server (D-73).
+#
+#   bedo-api trial         runs the site on a copy of the newest copy of the database, checks it with every account in it,
+#                          and then makes a link, if you want one, to try it on your phone
+#   bedo-api trial stop    ends a trial in another window, and removes what one left behind
+#
+# A trial cannot reach anybody. Its program has no network, its database has neither the keys nor the phones of the live
+# site in it, and codes for signing in are shown here instead of being sent. The live site, its database and the copies
+# stay as they are. A trial ends with this window, after four hours at the latest, and then nothing of it is left.
+set -Eeuo pipefail
+trap 'echo "STOPPED in line $LINENO: $BASH_COMMAND" >&2' ERR
+umask 077
+
+PROGRAM=/opt/bedo-api
+COPIES=/opt/bedo-db
+CONFIG=/etc/bedo-db
+DATA=/var/lib/bedo-trial          # belongs to the user bedo-trial
+RUN=/run/bedo-trial               # keys and settings, and the units in $UNITS: a restart of the server clears both away
+UNITS=/run/systemd/system
+LOCK=/run/bedo-trial.lock
+ADMIT='local bedo_trial bedo-trial peer'
+LONGEST=${BEDO_TRIAL_TIME:-4h}
+KEY='' PORT='' RELEASE='' FOLLOW=''
+
+stop() { trap - ERR; printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
+step() { printf '\n%s\n' "$*"; }
+thousands() { sed -E ':again; s/([0-9])([0-9]{3})($|,)/\1,\2\3/; t again' <<< "$1"; }
+db() { # db <database> <options of psql>: as the owner of the server's databases
+  runuser -u bedo-db -- env LD_LIBRARY_PATH="$COPIES/pgsql/lib" LC_ALL=C.UTF-8 PGOPTIONS='-c client_min_messages=warning' \
+    "$COPIES/pgsql/bin/psql" -X -qAt -v ON_ERROR_STOP=1 -h /run/bedo-db -U postgres -d "$@"
+}
+
+read_settings_again() { # PostgreSQL does this in its own time; the next one who comes must find it done
+  local before
+  before=$(db postgres -c 'select pg_conf_load_time()')
+  db postgres -c 'select pg_reload_conf()' > /dev/null
+  for _ in $(seq 1 100); do
+    [ "$(db postgres -c "select pg_conf_load_time() > '$before'")" != t ] || return 0
+    sleep 0.1
+  done
+}
+
+remove() { # everything of a trial, also of one that was cut off
+  systemctl stop bedo-trial-end.timer bedo-trial-link.service bedo-trial-front.service bedo-trial-check.service \
+    bedo-trial.socket bedo-trial.service > /dev/null 2>&1 || true
+  rm -f "$UNITS"/bedo-trial{.socket,.service,-front.service,-link.service}
+  systemctl daemon-reload
+  systemctl reset-failed 'bedo-trial*' 2> /dev/null || true
+  rm -rf "$DATA" "$RUN"
+  systemctl is-active --quiet bedo-db.service || return 0
+  db postgres -c 'drop database if exists bedo_trial with (force)' -c 'drop role if exists "bedo-trial"'
+  if grep -qxF "$ADMIT" "$CONFIG/pg_hba.conf"; then
+    sed -i "/^$ADMIT\$/d" "$CONFIG/pg_hba.conf"
+    read_settings_again
+  fi
+}
+
+ended() { # however it ends: nothing of the trial stays
+  local code=$?
+  trap '' HUP INT TERM PIPE
+  trap - EXIT ERR
+  set +e
+  [ -z "$FOLLOW" ] || kill "$FOLLOW" 2> /dev/null
+  remove > /dev/null 2>&1
+  printf '\nThe trial is over, and nothing of it is left on this server.\n' 2> /dev/null
+  exit "$code"
+}
+
+make_database() { # make_database <copy>: from the copy, without what leads to people or belongs to the live site alone
+  db postgres -c 'drop database if exists bedo_trial with (force)' -c "create database bedo_trial template \"$1\"" \
+    -c 'alter database bedo_trial set random_page_cost = 1.1' # as at Supabase, so that queries take the same ways
+  db bedo_trial < "$PROGRAM/share/trial.sql"
+  # What the trial itself writes: uploads and codes.
+  runuser -u bedo-trial -- sh -c 'rm -rf "$0" && mkdir "$0"' "$DATA/own"
+}
+
+settings() { # settings <copy>: keys that only this trial has, and that end with it
+  local proof
+  proof=$(openssl rand -hex 32) KEY=$(openssl rand -hex 16)
+  install -d -m 0711 "$RUN"
+  printf '%s\n' "x-bedo-front: $proof" 'x-bedo-address: 127.0.0.1' > "$RUN/proof"
+  {
+    printf '%s\n' NODE_ENV=production LOG_LEVEL=warn 'DATABASE_URL=postgresql://bedo-trial@%2Frun%2Fbedo-db/bedo_trial' DATABASE_POOL_MAX=10
+    printf '%s=%s\n' ACCESS_TOKEN_SECRET "$(openssl rand -hex 32)" OTP_HMAC_SECRET "$(openssl rand -hex 32)" \
+      ADMIN_TOTP_KEY "$(openssl rand -base64 32)" SETTINGS_ENCRYPTION_KEY "$(openssl rand -base64 32)" \
+      BEDO_FRONT_PROOF "$proof" BEDO_TRIAL_SOCKET "$RUN/program.sock" BEDO_TRIAL_SINCE "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      BEDO_TRIAL_FOLDER "$DATA/own" BEDO_TRIAL_KEPT "$DATA/files" BEDO_TRIAL_LIST "$([ ! -e "$DATA/copies/$1.files" ] || echo "$DATA/copies/$1.files")"
+  } > "$RUN/program.env"
+  printf '%s=%s\n' BEDO_FRONT_PROOF "$proof" BEDO_TRIAL_SOCKET "$RUN/program.sock" BEDO_TRIAL_KEY "$KEY" \
+    BEDO_SITE_HOST "$SITE_HOST" BEDO_SITE_ADDRESS "$SITE_ADDRESS" > "$RUN/front.env"
+}
+
+unit() { # unit <name>...
+  local name
+  for name in "$@"; do
+    sed -e "s|@RELEASE@|$RELEASE|g" -e "s|@PORT@|$PORT|g" "$PROGRAM/share/$name" > "$UNITS/$name"
+    chmod 0644 "$UNITS/$name"
+  done
+  systemctl daemon-reload
+}
+
+start_program() { # and waits until it answers
+  systemctl start bedo-trial.socket bedo-trial.service || true
+  for _ in $(seq 1 240); do
+    [ "$(curl -q -s -m 5 -o /dev/null -w '%{http_code}' --unix-socket "$RUN/program.sock" -H "@$RUN/proof" http://trial/api/health/ready || true)" != 200 ] || return 0
+    ! systemctl is-failed --quiet bedo-trial.socket bedo-trial.service || break
+    sleep 0.25
+  done
+  journalctl -u bedo-trial.service -n 20 --no-pager -o cat >&2 || true
+  stop 'the program of the trial did not start; the lines above say why.'
+}
+
+check() { # as the user of the program, and without a network as well. What it says is shown and kept
+  systemd-run --quiet --wait --pipe --collect --unit=bedo-trial-check -p User=bedo-trial -p Group=bedo-trial -p SupplementaryGroups=bedo-db \
+    -p PrivateNetwork=yes -p 'RestrictAddressFamilies=AF_UNIX AF_NETLINK' -p "InaccessiblePaths=$CONFIG -/var/lib/bedo-db" -p ProtectHome=yes \
+    -p PrivateTmp=yes -p NoNewPrivileges=yes -p Nice=5 -p CPUQuota=200% -p MemoryMax=1G -p RuntimeMaxSec=900 -p "EnvironmentFile=$RUN/program.env" \
+    "$RELEASE/node" "$RELEASE/dist/trial/check-main.js" < /dev/null | tee "$RUN/check"
+}
+
+milliseconds_to() { # milliseconds_to <host> <port>: how long a connection takes; nothing when there is none
+  local before after
+  before=$(date +%s%N)
+  # shellcheck disable=SC2016 # the inner shell fills these in
+  timeout 8 bash -c 'exec 3<> "/dev/tcp/$0/$1"' "$1" "$2" 2> /dev/null || return 1
+  after=$(date +%s%N)
+  echo $(((after - before) / 1000000))
+}
+
+free_port() { # one of this server's own ports that nothing listens on
+  local port
+  for port in {47600..47699}; do
+    (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null || { echo "$port"; return; }
+  done
+  return 1
+}
+
+link() { # shows the address of the trial, and the codes, until the trial ends
+  local id said address=''
+  PORT=$(free_port) || stop 'no port between 47600 and 47699 is free on this server.'
+  echo "BEDO_LISTEN=$PORT" >> "$RUN/front.env"
+  echo 'no-autoupdate: true' > "$RUN/link.yml"
+  chmod 0644 "$RUN/link.yml"
+  unit bedo-trial-front.service bedo-trial-link.service
+  systemctl start bedo-trial-front.service bedo-trial-link.service
+  id=$(systemctl show -p InvocationID --value bedo-trial-link.service)
+  for _ in $(seq 1 120); do
+    said=$(journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$id" 2> /dev/null || true)
+    address=$(grep -oE 'https://[a-z0-9]+(-[a-z0-9]+)+\.trycloudflare\.com' <<< "$said" | head -n 1 || true)
+    [ -z "$address" ] || ! grep -q 'Registered tunnel connection' <<< "$said" || break
+    address=''
+    systemctl is-active --quiet bedo-trial-link.service || break
+    sleep 0.5
+  done
+  if [ -z "$address" ]; then
+    grep -E ' (ERR|WRN) |rror|failed' <<< "$said" | tail -n 5 | sed 's/^/  | /' || true
+    stop 'the link could not be made; the lines above say why. What the check found counts all the same.'
+  fi
+  # A new name takes a moment to be known everywhere. Whoever asks too early is told for minutes that it does not exist.
+  echo '  One moment, until the link is known everywhere'
+  sleep "${BEDO_TRIAL_PATIENCE:-10}"
+  for _ in $(seq 1 10); do
+    [ "$(curl -q -s -m 10 "$address/" || true)" != 'There is nothing here.' ] || break
+    sleep 3
+  done
+  cat << END
+
+The link. Whoever has it can open the trial, so keep it for yourself:
+
+  $address/trial/open/$KEY
+
+  - Sign in with the number of an admin, or with one that has no account yet. No WhatsApp is sent: the code is shown here.
+  - The Admin Dashboard, after that link: $address/admin
+    Your own password; the code of the authenticator app is shown here too.
+  - What is written or changed there is only in the trial. Nobody gets a message or a notification.
+
+Ctrl-C ends it. So does closing this window. Codes:
+
+END
+  runuser -u bedo-trial -- tail --pid=$$ -n +1 -F "$DATA/own/codes.log" 2> /dev/null 7>&- &
+  FOLLOW=$!
+  while systemctl is-active --quiet bedo-trial-front.service && systemctl is-active --quiet bedo-trial-link.service; do sleep 1; done
+  echo 'The link is gone.'
+}
+
+trial() {
+  local copy numbers way answer=no
+  RELEASE=$(readlink -f "$PROGRAM/newest" || true)
+  [ -e "$RELEASE/complete" ] && id bedo-trial > /dev/null 2>&1 || stop 'the program is not here yet. Run the installer again.'
+  # shellcheck source=/dev/null
+  . "$CONFIG/copy.conf" # FILES, SITE_HOST, SITE_ADDRESS
+  exec 7<> "$LOCK"
+  flock -n 7 || stop 'a trial is running in another window. It ends there with Ctrl-C, or from here with: bedo-api trial stop'
+  echo $$ > "$LOCK"
+  trap ended EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  step '1/4 The newest copy of the database'
+  systemctl is-active --quiet bedo-db.service || stop 'the database on this server does not run: systemctl start bedo-db'
+  remove
+  [ -e "$FILES/copy.lock" ] || stop 'there is no copy here yet. Take one: bedo-copy now'
+  exec 8< "$FILES/copy.lock"
+  if ! flock -n 8; then
+    echo '  A copy is being taken right now. The trial begins when it is done.'
+    flock -w 1800 8 || stop 'the copy is still being taken. Try again later.'
+  fi
+  copy=$(db postgres -c "select datname from pg_database where datname ~ '^bedo_[0-9]{8}_[0-9]{6}\$' order by 1 desc limit 1")
+  [ -n "$copy" ] || stop 'there is no complete copy here yet. Take one: bedo-copy now'
+  numbers=$(db "$copy" -c "select (select count(*) from app.users) || ' users, ' || (select count(*) from app.conversations) || ' chats, ' || (select count(*) from app.messages) || ' messages'")
+  echo "  Of ${copy:5:4}-${copy:9:2}-${copy:11:2} ${copy:14:2}:${copy:16:2} UTC: $numbers"
+
+  step "2/4 A database and photos of the trial's own, made from it"
+  [ "$(df -Pm /var/lib | awk 'NR == 2 { print $4 }')" -ge 1500 ] || stop 'less than 1500 MB are free in /var/lib.'
+  install -d -o bedo-trial -g bedo-trial -m 0700 "$DATA"
+  # The kept photos and files can be read only by the user bedo-db.
+  cd /
+  runuser -u bedo-db -- sh -c 'cd "$0" && list=$(ls -d "copies/$1.files" 2> /dev/null); exec tar -c files ${list:+"$list"}' "$FILES" "$copy" |
+    runuser -u bedo-trial -- tar -C "$DATA" -x --no-same-owner --no-same-permissions
+  settings "$copy"
+  db postgres -c 'create role "bedo-trial" login in role bedo_runtime' -c "alter role \"bedo-trial\" set statement_timeout = '15s'" \
+    -c "alter role \"bedo-trial\" set idle_in_transaction_session_timeout = '30s'"
+  echo "$ADMIT" >> "$CONFIG/pg_hba.conf"
+  read_settings_again
+  make_database "$copy"
+  systemd-run --quiet --collect --unit=bedo-trial-end --on-active="$LONGEST" "$PROGRAM/bin/bedo-api" trial stop
+  echo "  Without the keys and the phones of the live site; $(thousands "$(find "$DATA/files" -type f | wc -l)") photos and files"
+
+  step '3/4 The site on this server, with no way to anybody outside'
+  unit bedo-trial.socket bedo-trial.service
+  start_program
+  echo '  It answers'
+
+  step '4/4 The check: two made-up people talk, every account opens the app, and many do so at once'
+  check || echo '  The check found something, or did not come to its end.'
+  # The check signed up people of its own, so what follows begins with a database that nobody has used.
+  systemctl stop bedo-trial.socket bedo-trial.service
+  make_database "$copy"
+  exec 8<&-
+  if way=$(milliseconds_to region1.v2.argotunnel.com 7844); then way="open, $way ms"; else way='NOT open: port 7844 does not lead out of this server'; fi
+  cat << END
+
+Please send everything between these two lines:
+
+------------------------------------------------------------------------
+TRIAL   ${RELEASE##*/}, $copy: $numbers
+SERVER  $(. /etc/os-release && echo "$PRETTY_NAME"), $(nproc) cores, $(awk '/^MemTotal/ { printf "%.0f", $2 / 1048576 }' /proc/meminfo) GB
+$(sed 's/^  //' "$RUN/check")
+WAY     to Cloudflare: $way
+------------------------------------------------------------------------
+Nothing in these lines is secret.
+END
+
+  step 'Would you like to try it yourself, on your phone?'
+  cat << 'END'
+  This makes a link on the internet that leads to the trial, through Cloudflare. This server calls out for it, so no port
+  is opened. The link works as long as this window is open, for four hours at most, and only with the key that is in it.
+END
+  [ ! -t 0 ] || read -r -p '  Make the link? Type yes or no: ' answer
+  if [[ $answer =~ ^[Yy] ]]; then
+    start_program
+    link
+  else
+    echo '  No link was made. To have one later: bedo-api trial'
+  fi
+}
+
+trial_stop() {
+  local pid
+  exec 7<> "$LOCK"
+  if ! flock -n 7; then
+    pid=$(< "$LOCK")
+    if [[ $pid =~ ^[0-9]+$ ]] && grep -qa bedo-api "/proc/$pid/cmdline" 2> /dev/null; then kill -TERM "$pid"; fi
+    systemctl stop bedo-trial-check.service > /dev/null 2>&1 || true
+    flock -w 120 7 || stop 'the trial in the other window does not end.'
+  fi
+  remove
+  echo 'Nothing of a trial is left on this server.'
+}
+
+[ "$(id -u)" = 0 ] || { echo 'Run this as root.' >&2; exit 1; }
+case "${1:-} ${2:-}" in
+  'trial ') trial ;;
+  'trial stop') trial_stop ;;
+  *) sed -n '2,/^set /{/^#/!d;s/^# \{0,1\}//p}' "$0"; exit 2 ;;
+esac
