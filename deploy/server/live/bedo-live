@@ -175,8 +175,8 @@ link() { # a tunnel of Cloudflare's: this server calls Cloudflare, and what come
   choose ${LINK_HOST#*.} there, and press Authorize. This window goes on by itself then.
 
 END
-  cloudflared tunnel login || stop 'Cloudflare was not reached, or did not allow it. Run this again: bedo-live link'
-  [ -s "$home/.cloudflared/cert.pem" ] || stop 'Cloudflare did not allow it. Run this again: bedo-live link'
+  cloudflared tunnel login || stop 'Cloudflare was not reached, or did not allow it.'
+  [ -s "$home/.cloudflared/cert.pem" ] || stop 'Cloudflare did not allow it.'
   name=bedo-live-$(date -u +%Y%m%d-%H%M%S)
   said=$(cloudflared tunnel create --credentials-file "$home/link.json" "$name" 2>&1) ||
     { shown >&2; stop 'Cloudflare did not make the way; the lines above say why.'; }

@@ -122,10 +122,11 @@ echo "  bedo-live and bedo-link, $PROGRAM, $CONFIG, $DATA"
 
 # --- 6. and 7. what others have to allow -------------------------------------------------------------------------------
 
+later() { trap - ERR; printf 'To go on from here, run the installer again. What is here already is not made again.\n' >&2; exit 1; }
 step "6/8 The site's keys"
-if [ -s "$CONFIG/keys.json" ]; then echo '  already here'; else "$PROGRAM/bin/bedo-live" keys; fi
+if [ -s "$CONFIG/keys.json" ]; then echo '  already here'; else "$PROGRAM/bin/bedo-live" keys || later; fi
 step "7/8 The way from the website to this server ($LINK_HOST, through Cloudflare)"
-if [ -s "$CONFIG/link.json" ] && [ -s "$CONFIG/link.yml" ]; then echo '  already here'; else "$PROGRAM/bin/bedo-live" link; fi
+if [ -s "$CONFIG/link.json" ] && [ -s "$CONFIG/link.yml" ]; then echo '  already here'; else "$PROGRAM/bin/bedo-live" link || later; fi
 
 # --- 8. the database, and everything starts ----------------------------------------------------------------------------
 

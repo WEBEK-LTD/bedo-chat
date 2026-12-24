@@ -151,19 +151,70 @@ test('the line that the dashboard shows is the one of the README, with the commi
   assert.match(readFileSync(new URL('../apps/admin/next.config.ts', import.meta.url), 'utf8'), /BEDO_COMMIT: .*process\.env\.COMMIT_REF/);
 });
 
-test('the program on the server is made with the versions of the project, and nothing unknown is opened (D-73)', () => {
-  const installer = read('api/install.sh');
+test('the program on the server is made with the versions of the project, and nothing unknown is opened (D-73, D-76)', () => {
+  const program = read('api/program.sh');
   const root = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
-  const value = (name) => new RegExp(`^${name}=(.+)$`, 'm').exec(installer)?.[1];
+  const value = (name) => new RegExp(`^${name}=(.+)$`, 'm').exec(program)?.[1];
   assert.equal(value('NODE')?.split('.')[0], readFileSync(root('.nvmrc'), 'utf8').trim());
   assert.equal(`pnpm@${value('PNPM')}`, JSON.parse(readFileSync(root('package.json'), 'utf8')).packageManager);
   assert.match(value('NODE_SHA256') ?? '', /^[0-9a-f]{64}$/);
   assert.match(value('PNPM_SHA512') ?? '', /^[0-9a-f]{128}$/);
   assert.match(value('CLOUDFLARED_SHA256') ?? '', /^[0-9a-f]{64}$/);
   // Every download goes through the one function that compares the checksum.
-  assert.equal(installer.match(/\bcurl\b/g)?.length, 1);
-  assert.equal(installer.match(/^\s*get "https:\/\/[^"]+" "[^"]+" sha(?:256|512)sum "\$\w+_SHA(?:256|512)"$/gm)?.length, 3);
-  for (const part of value('PARTS')?.slice(1, -1).split(' ') ?? []) assert.ok(existsSync(root(part)), part);
+  assert.equal(program.match(/\bcurl\b/g)?.length, 1);
+  assert.equal(program.match(/^\s*get "https:\/\/[^"]+" "[^"]+" sha(?:256|512)sum "\$\w+_SHA(?:256|512)"$/gm)?.length, 3);
+  for (const installer of ['api/install.sh', 'live/install.sh']) assert.doesNotMatch(read(installer), /\bcurl\b/, installer);
+  const parts = /^PARTS=\(([^)]+)\)$/m.exec(program)?.[1].split(/\s+/) ?? [];
+  assert.ok(parts.includes('supabase/migrations'));
+  for (const part of parts) assert.ok(existsSync(root(part)), part);
+});
+
+test('the live site on the server: its programs get every setting that they ask for (D-76)', () => {
+  const [installer, common, command, update] = ['install.sh', 'common.sh', 'bedo-live', 'update.sh'].map((name) => read(`live/${name}`));
+  const source = (name) => readFileSync(new URL(`../apps/api/src/server/${name}`, import.meta.url), 'utf8');
+  const asked = (...names) => [...new Set(names.flatMap((name) => [...source(name).matchAll(/\bBEDO_[A-Z_]+/g)].map(([found]) => found)))];
+  /** What one of the two files with settings gets: the lines of printf that end in it. */
+  const settings = (file) => [...(new RegExp(`printf '%s\\\\n'((?:(?!printf)[\\s\\S])*?)\\| install -m 0644 /dev/stdin "\\$CONFIG/${file}"`).exec(installer)?.[1] ?? '').matchAll(/\b(BEDO_[A-Z_]+)=/g)].map(([, name]) => name);
+  const unit = read('live/bedo-live@.service');
+  const own = { BEDO_READY_FILE: /^Environment=BEDO_READY_FILE=\/run\/bedo-live-%i\/ready$/m };
+  // BEDO_LISTEN is for a program without systemd; the two times are for tests, and for somebody who wants others.
+  for (const name of asked('main.ts', 'run.ts', 'settings.ts', 'keys-main.ts', 'checks-main.ts', 'try-main.ts')) {
+    if (name !== 'BEDO_LISTEN') assert.ok(settings('program.env').includes(name) || own[name]?.test(unit), `program.env: ${name}`);
+  }
+  for (const name of asked('keeper-main.ts')) {
+    if (name !== 'BEDO_MOVE_SECONDS' && name !== 'BEDO_PATIENCE_MS') assert.ok(settings('keeper.env').includes(name), `keeper.env: ${name}`);
+  }
+  // Every program that the server starts is one that the project has.
+  const programs = new Set([...`${common}${command}${update}${readdirSync(server('live')).filter((name) => name.endsWith('.service')).map((name) => read(`live/${name}`)).join('')}`.matchAll(/([\w-]*main)\.js/g)].map(([, name]) => name));
+  assert.deepEqual([...programs].sort(), ['checks-main', 'keeper-main', 'keys-main', 'main', 'status-main', 'try-main']);
+  for (const name of programs) assert.ok(source(`${name}.ts`), name);
+});
+
+test('the live site on the server: every unit is put in its place, and taken away again (D-76)', () => {
+  const units = readdirSync(server('live')).filter((name) => /\.(?:service|socket|timer)$/.test(name)).sort();
+  assert.equal(units.length, 9);
+  const written = (text) => /bedo-live(\{\.socket,[^}]+\})/.exec(text)?.[1] ?? '';
+  const named = (text) => execFileSync('bash', ['-c', `printf '%s\\n' bedo-live${written(text)}`], { encoding: 'utf8' }).trim().split('\n').sort();
+  assert.deepEqual(named(read('live/install.sh')), units);
+  assert.deepEqual(named(read('live/bedo-live')), units);
+});
+
+test('the live site on the server: what has a network can open neither the databases nor the copies (D-76)', () => {
+  for (const name of ['live/bedo-live@.service', 'live/bedo-live-link@.service']) {
+    const unit = read(name);
+    assert.match(unit, /^InaccessiblePaths=\/etc\/bedo-db -@COPIES@ -@DATA@ -\/run\/bedo-db$/m, name);
+    for (const wall of ['ProtectSystem=strict', 'ProtectHome=yes', 'CapabilityBoundingSet=', 'NoNewPrivileges=yes']) assert.match(unit, new RegExp(`^${wall}$`, 'm'), `${name}: ${wall}`);
+  }
+  assert.match(read('live/bedo-live-db.service'), /^PrivateNetwork=yes$/m);
+  assert.match(read('live/postgresql.conf'), /^listen_addresses = ''$/m);
+  // Nobody gets in without being the system user that belongs to the database's user.
+  for (const line of read('live/pg_hba.conf').split('\n').filter((text) => text && !text.startsWith('#'))) assert.match(line, /^local \w+ \w+ peer map=bedo$/);
+  // Certificates are always checked, and nothing but https is spoken.
+  for (const name of ['common.sh', 'bedo-live', 'update.sh']) {
+    const text = read(`live/${name}`);
+    assert.doesNotMatch(text, /--insecure|curl[^\n]* -k\b|http:\/\//, name);
+    for (const call of text.match(/\bcurl -[^\n]*/g) ?? []) assert.match(call, /^curl -q -sS .*--proto '=https' --tlsv1\.2 /, name);
+  }
 });
 
 test('a trial gets every setting its programs ask for, and its units and database are the ones that are made', () => {
@@ -201,5 +252,6 @@ test('the README says how the trial is installed and removed', () => {
 });
 
 test('the shell scripts can be read by bash', () => {
-  for (const name of ['install.sh', 'bedo-copy', 'test/run.sh', 'api/install.sh', 'api/build.sh', 'api/bedo-api']) execFileSync('bash', ['-n', server(name)]);
+  for (const name of ['install.sh', 'bedo-copy', 'test/run.sh', 'test/live.sh', ...['install.sh', 'build.sh', 'program.sh', 'bedo-api'].map((file) => `api/${file}`),
+    ...['install.sh', 'bedo-live', 'common.sh', 'update.sh', 'wait-until-ready', 'pg_dump'].map((file) => `live/${file}`)]) execFileSync('bash', ['-n', server(name)]);
 });
