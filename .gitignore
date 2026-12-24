@@ -5,6 +5,9 @@ dist-test/
 out/
 # D-26: the Admin Dashboard export copied into the web app at build time
 apps/web/public/admin/
+# D-75: the web app's pages as ready files, put there at the end of its build
+apps/web/public/index.html
+apps/web/public/login.html
 .turbo/
 .netlify/
 coverage/

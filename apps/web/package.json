@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "next dev --port 3000",
-    "build": "node ../../scripts/bundle-admin-into-web.mjs && node ../../scripts/api-front.mjs && next build",
+    "build": "node ../../scripts/bundle-admin-into-web.mjs && node ../../scripts/api-front.mjs && next build && node ../../scripts/ready-pages.mjs",
     "start": "next start --port 3000",
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "eslint .",

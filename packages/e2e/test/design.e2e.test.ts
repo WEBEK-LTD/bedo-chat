@@ -171,9 +171,21 @@ describe.runIf(enabled)('Phase 14 design: light and dark themes on the one site'
     expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
     expect(await background(page)).toBe(DARK_BG);
 
-    // The server writes the choice into the page itself, so there is no light flash before the script runs.
-    const response = await page.goto(`${WEB_URL}/`);
-    expect(await response!.text()).toMatch(/<html[^>]*data-theme="dark"/);
+    // The page is the same file for everybody (D-75). A short script in its head reads the choice before anything of it
+    // is painted, so there is no light flash before the app's own scripts run: here they never come.
+    const early = await page.context().newPage();
+    await early.emulateMedia({ colorScheme: 'light' });
+    await early.route('**/_next/static/**/*.js', (route) => route.abort());
+    const response = await early.goto(`${WEB_URL}/`, { waitUntil: 'commit' });
+    expect(await response!.text()).not.toContain('data-theme=');
+    await early.getByText('Loading…').waitFor();
+    expect(await early.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+    expect(await background(early)).toBe(DARK_BG);
+    await early.close();
+    // And it stays when the app has started.
+    await page.goto(`${WEB_URL}/`);
+    await page.getByRole('button', { name: 'Settings' }).waitFor();
+    expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
     expect(await background(page)).toBe(DARK_BG);
 
     // Back to the device's setting: the attribute goes and the device (light here) decides.

@@ -5,9 +5,8 @@
 //   - the values of those variables, taken from the environment running this check and from the
 //     server .env files (apps/web/.env*, apps/api/.env, packages/db/.env) when present
 //   - the Waabek API host, which only the backend may call
-// Run it after `pnpm build`. Limits: pages rendered per request are not in the build output, and
-// encoded or split values are not detected; server code must still never read secrets in components
-// that run in the browser.
+// Run it after `pnpm build`, which makes every page (D-75). Limit: encoded or split values are not
+// detected; server code must still never read secrets in components that run in the browser.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

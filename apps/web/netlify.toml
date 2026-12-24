@@ -49,7 +49,7 @@
 # D-31 (Phase 3): a strict Content-Security-Policy: the admin pages load scripts, styles and data from this site
 # only (their inline scripts are moved into files when they are bundled, scripts/bundle-admin-into-web.mjs) and
 # cannot be framed. It must equal ADMIN_CSP in apps/web/csp.mjs (a test checks). The student web app's pages
-# get their own policy, with a per-request nonce, from apps/web/proxy.ts.
+# have their own policy, below.
 [[headers]]
   for = "/admin"
   [headers.values]
@@ -73,6 +73,46 @@
   for = "/admin/_next/static/*"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
+
+# D-75: the student web app's two pages are files as well: the last part of its build puts them into public/
+# (scripts/ready-pages.mjs), so they come from the city nearest to the visitor and no program has to answer first.
+# The policy must equal webCsp() in apps/web/csp.mjs for the Supabase project above, and the other values WEB_HEADERS
+# there (a test checks). What the web app's server still answers itself ("not found") gets the same from next.config.ts.
+[[headers]]
+  for = "/"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
+    Content-Security-Policy = "default-src 'none'; script-src 'self' 'sha256-CisIKNncMV/6knx6zTBLD5tMFrGpbJNtIjg3B36NAxs='; style-src 'self'; img-src 'self' data: blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; media-src 'self' blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; font-src 'self'; connect-src 'self' https://cspnnzoyuyxjiyhwzgqj.supabase.co wss://cspnnzoyuyxjiyhwzgqj.supabase.co; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
+    Content-Security-Policy = "default-src 'none'; script-src 'self' 'sha256-CisIKNncMV/6knx6zTBLD5tMFrGpbJNtIjg3B36NAxs='; style-src 'self'; img-src 'self' data: blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; media-src 'self' blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; font-src 'self'; connect-src 'self' https://cspnnzoyuyxjiyhwzgqj.supabase.co wss://cspnnzoyuyxjiyhwzgqj.supabase.co; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests"
+
+[[headers]]
+  for = "/login"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
+    Content-Security-Policy = "default-src 'none'; script-src 'self' 'sha256-CisIKNncMV/6knx6zTBLD5tMFrGpbJNtIjg3B36NAxs='; style-src 'self'; img-src 'self' data: blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; media-src 'self' blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; font-src 'self'; connect-src 'self' https://cspnnzoyuyxjiyhwzgqj.supabase.co wss://cspnnzoyuyxjiyhwzgqj.supabase.co; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests"
+
+[[headers]]
+  for = "/login.html"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
+    Content-Security-Policy = "default-src 'none'; script-src 'self' 'sha256-CisIKNncMV/6knx6zTBLD5tMFrGpbJNtIjg3B36NAxs='; style-src 'self'; img-src 'self' data: blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; media-src 'self' blob: https://cspnnzoyuyxjiyhwzgqj.supabase.co; font-src 'self'; connect-src 'self' https://cspnnzoyuyxjiyhwzgqj.supabase.co wss://cspnnzoyuyxjiyhwzgqj.supabase.co; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests"
 
 # D-57: the static information pages (privacy policy and support, for the app stores), served from public/ as files.
 # They have no scripts: their policy (INFO_CSP in apps/web/csp.mjs, a test checks) allows only the site's own

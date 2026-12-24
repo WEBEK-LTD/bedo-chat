@@ -1,10 +1,11 @@
 // D-31: the Content-Security-Policy of the one site (student web app and Admin Dashboard).
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ADMIN_CSP, INFO_CSP, storageOrigin, webCsp } from '../apps/web/csp.mjs';
+import { ADMIN_CSP, INFO_CSP, storageOrigin, THEME_SCRIPT, WEB_HEADERS, webCsp } from '../apps/web/csp.mjs';
 import { externalizeInlineScripts, INLINE_SCRIPT_DIR } from './bundle-admin-into-web.mjs';
 import { headersFor, readSiteRules, resolveStatic } from './netlify-site-rules.mjs';
 
@@ -16,17 +17,12 @@ const directives = (policy) =>
     }),
   );
 
-const NONCE = 'AAECAwQFBgcICQoLDA0ODxAR';
-
 test('the admin pages get a strict policy from both netlify.toml files, equal to ADMIN_CSP', () => {
   for (const file of ['apps/web/netlify.toml', 'apps/admin/netlify.toml']) {
     const rules = readSiteRules(new URL(`../${file}`, import.meta.url));
     for (const pathname of ['/admin', '/admin/', '/admin/login', '/admin/_next/static/chunks/a.js']) {
       assert.equal(headersFor(rules, pathname)['Content-Security-Policy'], ADMIN_CSP, `${file} ${pathname}`);
     }
-    // The web app's pages are not covered by these rules: their policy (with a nonce) comes from proxy.ts.
-    assert.equal(headersFor(rules, '/')['Content-Security-Policy'], undefined);
-    assert.equal(headersFor(rules, '/login')['Content-Security-Policy'], undefined);
   }
   const policy = directives(ADMIN_CSP);
   assert.deepEqual(policy['default-src'], ["'none'"]);
@@ -60,9 +56,24 @@ test('D-57: the information pages are static files with a no-script policy from 
   assert.deepEqual(policy['frame-ancestors'], ["'none'"]);
   assert.deepEqual(policy['form-action'], ["'none'"]);
   assert.doesNotMatch(INFO_CSP, /unsafe-|\*|https?:|wss?:/);
-  // The proxy (per-request web app policy) leaves these paths alone, so the two policies never both apply.
-  const proxy = readFileSync(new URL('../apps/web/proxy.ts', import.meta.url), 'utf8');
-  for (const part of ['info/', 'privacy$', 'privacy\\\\.html$', 'support$', 'support\\\\.html$']) assert.ok(proxy.includes(part), part);
+});
+
+test("D-75: the web app's pages are files with its policy from both netlify.toml files, for the one Supabase project", () => {
+  for (const file of ['apps/web/netlify.toml', 'apps/admin/netlify.toml']) {
+    const toml = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    // The project that the build is made for (NEXT_PUBLIC_STORAGE_ORIGIN) and the one that the policy allows are the same.
+    const storage = /^\s*NEXT_PUBLIC_STORAGE_ORIGIN = "([^"]+)"$/m.exec(toml)?.[1];
+    assert.match(storage ?? '', /^https:\/\/[a-z]{20}\.supabase\.co$/, file);
+    const rules = readSiteRules(new URL(`../${file}`, import.meta.url));
+    for (const pathname of ['/', '/index.html', '/login', '/login/', '/login.html']) {
+      assert.deepEqual(headersFor(rules, pathname), { ...WEB_HEADERS, 'Content-Security-Policy': webCsp({ storage, https: true }) }, `${file} ${pathname}`);
+    }
+  }
+  // What the web app's server answers itself has the same headers: next.config.ts takes them from the same place.
+  const config = readFileSync(new URL('../apps/web/next.config.ts', import.meta.url), 'utf8');
+  assert.match(config, /import \{ storageOrigin, WEB_HEADERS, webCsp \} from '\.\/csp\.mjs';/);
+  // Nothing runs before a page any more.
+  for (const name of ['proxy.ts', 'middleware.ts']) assert.ok(!existsSync(new URL(`../apps/web/${name}`, import.meta.url)), name);
 });
 
 test('D-57: the information pages hold no script, inline style or placeholder, and name the Academy and a contact address', () => {
@@ -85,10 +96,11 @@ test('D-57: the information pages hold no script, inline style or placeholder, a
 
 test('the web app policy allows only the site (with its API, D-36) and the one Supabase project (Storage and Realtime)', () => {
   const STORAGE = 'https://abcdefghijklmnop.supabase.co';
-  const policy = directives(webCsp({ nonce: NONCE, storage: STORAGE, https: true }));
+  const policy = directives(webCsp({ storage: STORAGE, https: true }));
   assert.deepEqual(policy['default-src'], ["'none'"]);
-  assert.deepEqual(policy['script-src'], ["'self'", `'nonce-${NONCE}'`, "'strict-dynamic'"]);
-  assert.deepEqual(policy['style-src'], ["'self'", `'nonce-${NONCE}'`]);
+  // D-75: script files of the site and the one short script inside the pages, by its hash; style files only.
+  assert.deepEqual(policy['script-src'], ["'self'", `'sha256-${createHash('sha256').update(THEME_SCRIPT).digest('base64')}'`]);
+  assert.deepEqual(policy['style-src'], ["'self'"]);
   assert.deepEqual(policy['connect-src'], ["'self'", STORAGE, 'wss://abcdefghijklmnop.supabase.co']);
   assert.deepEqual(policy['img-src'], ["'self'", 'data:', 'blob:', STORAGE]);
   // Phase 4: chat videos, voice and video messages from the private bucket, and the page's own recordings.
@@ -98,22 +110,23 @@ test('the web app policy allows only the site (with its API, D-36) and the one S
   assert.deepEqual(policy['object-src'], ["'none'"]);
   assert.deepEqual(policy['form-action'], ["'self'"]);
   assert.ok('upgrade-insecure-requests' in policy);
-  const production = webCsp({ nonce: NONCE, storage: STORAGE });
+  const production = webCsp({ storage: STORAGE });
   assert.doesNotMatch(production, /unsafe-inline|unsafe-eval|\*/);
   // Without the Supabase project set, only the site itself (which includes the API) is allowed.
-  const noStorage = directives(webCsp({ nonce: NONCE }));
+  const noStorage = directives(webCsp());
   assert.deepEqual(noStorage['img-src'], ["'self'", 'data:', 'blob:']);
   assert.deepEqual(noStorage['media-src'], ["'self'", 'blob:']);
   assert.deepEqual(noStorage['connect-src'], ["'self'"]);
-  assert.doesNotMatch(webCsp({ nonce: NONCE }), /wss?:|https?:/);
+  assert.doesNotMatch(webCsp(), /wss?:|https?:/);
   // Local browser tests: plain http on localhost, no upgrade.
-  const local = directives(webCsp({ nonce: NONCE, storage: 'https://localhost:3400' }));
+  const local = directives(webCsp({ storage: 'https://localhost:3400' }));
   assert.deepEqual(local['connect-src'], ["'self'", 'https://localhost:3400', 'wss://localhost:3400']);
   assert.ok(!('upgrade-insecure-requests' in local));
-  // next dev only: eval for React's debugging aids and inline styles of the dev overlay.
-  const dev = directives(webCsp({ nonce: NONCE, dev: true }));
-  assert.ok(dev['script-src'].includes("'unsafe-eval'"));
-  assert.ok(dev['style-src'].includes("'unsafe-inline'"));
+  // next dev only: Next.js's scripts inside the page (a hash would switch 'unsafe-inline' off), eval for React's debugging
+  // aids and inline styles of the dev overlay.
+  const dev = directives(webCsp({ dev: true }));
+  assert.deepEqual(dev['script-src'], ["'self'", "'unsafe-inline'", "'unsafe-eval'"]);
+  assert.deepEqual(dev['style-src'], ["'self'", "'unsafe-inline'"]);
 });
 
 test('the storage origin must be one exact https origin', () => {
@@ -124,21 +137,29 @@ test('the storage origin must be one exact https origin', () => {
   }
 });
 
-test('the web app policy needs a real nonce', () => {
-  assert.throws(() => webCsp({ nonce: '' }), /nonce/);
-  assert.throws(() => webCsp({ nonce: "x' 'unsafe-inline" }), /nonce/);
+test('what the web app\'s server answers itself gets the policy, except the API', () => {
+  const config = readFileSync(new URL('../apps/web/next.config.ts', import.meta.url), 'utf8');
+  const source = /source: '([^']+)', headers: \[\{ key: 'Content-Security-Policy'/.exec(config)?.[1];
+  assert.ok(source);
+  // The source is a path pattern with one regular-expression group, as Next.js compiles it.
+  const pattern = new RegExp(`^${source}$`);
+  for (const page of ['/', '/login', '/missing-page', '/admin/missing-page', '/apis']) assert.match(page, pattern, page);
+  for (const other of ['/api', '/api/v1/me']) assert.doesNotMatch(other, pattern, other);
 });
 
-test('the proxy covers the web app pages, never the Admin Dashboard, the API or static files', () => {
-  const proxy = readFileSync(new URL('../apps/web/proxy.ts', import.meta.url), 'utf8');
-  const source = /source: '([^']+)'/.exec(proxy)?.[1];
-  assert.ok(source);
-  // The matcher is a path pattern with one regular-expression group, as Next.js compiles it.
-  const pattern = new RegExp(`^${source.replace(/\\\\/g, '\\')}$`);
-  for (const page of ['/', '/login', '/missing-page']) assert.match(page, pattern, page);
-  for (const other of ['/admin', '/admin/', '/admin/login', '/api', '/api/v1/me', '/_next/static/chunks/a.js', '/sw.js', '/favicon.ico', '/manifest.webmanifest', '/robots.txt', '/icons/icon-192.png', '/fonts/figtree-latin-wght-normal.woff2', '/flags/au.webp']) {
-    assert.doesNotMatch(other, pattern, other);
+test("the theme's script sets the chosen theme, and nothing for anything else", () => {
+  const themeFor = (cookie) => {
+    const document = { cookie, documentElement: { dataset: {} } };
+    new Function('document', THEME_SCRIPT)(document);
+    return document.documentElement.dataset.theme;
+  };
+  assert.equal(themeFor('bedo_theme=dark'), 'dark');
+  assert.equal(themeFor('a=1; bedo_theme=light; b=2'), 'light');
+  for (const cookie of ['', 'bedo_theme=', 'bedo_theme=darker', 'bedo_theme="><script>', 'x_bedo_theme=dark', 'a=bedo_theme=dark']) {
+    assert.equal(themeFor(cookie), undefined, cookie);
   }
+  // It is inside every page, so nothing in it may end the script or need escaping.
+  assert.doesNotMatch(THEME_SCRIPT, /[<>&]/);
 });
 
 test('bundling moves the admin pages\' inline scripts into files and refuses markup the policy blocks', () => {

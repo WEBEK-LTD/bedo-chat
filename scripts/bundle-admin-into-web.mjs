@@ -44,8 +44,8 @@ export function checkAdminExport(exportDir, nextDir) {
 /** Where the moved inline scripts go, under the admin base path (content-hashed, cached like other assets). */
 export const INLINE_SCRIPT_DIR = '_next/static/inline';
 const INLINE_SCRIPT = /<script(?![^>]*\ssrc=)((?:\s+(?:type="(?:text\/javascript|module)"|async|defer|id="[^"]*"|nonce="[^"]*"))*)\s*>([\s\S]*?)<\/script>/g;
-/** Markup the Admin Dashboard's Content-Security-Policy (D-31) does not allow and that cannot be moved. */
-const BLOCKED_MARKUP = [
+/** Markup that the Content-Security-Policy of both apps (D-31) does not allow and that cannot be moved. */
+export const BLOCKED_MARKUP = [
   [/<style[\s>]/i, 'an inline <style> element'],
   [/\sstyle="/i, 'a style attribute'],
   [/\son[a-z]+="/i, 'an inline event handler'],

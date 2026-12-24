@@ -80,6 +80,11 @@ export function TextField({
   );
 }
 
+/** Shown until it is known who is signed in. */
+export function Loading() {
+  return <div className="grid h-full place-items-center text-sm text-ink-secondary">Loading…</div>;
+}
+
 export function FormError({ message }: { message: string | null }) {
   if (!message) return null;
   return (

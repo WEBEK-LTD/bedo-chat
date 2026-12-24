@@ -1,17 +1,15 @@
 /**
- * Light, dark or the device's setting (D-48). The choice is a cookie so the server renders the page in the right
- * theme from the first paint (app/layout.tsx); "system" removes it and the CSS follows prefers-color-scheme.
+ * Light, dark or the device's setting (D-48). The choice is a cookie; a short script at the start of every page reads it
+ * (THEME_SCRIPT in csp.mjs, app/layout.tsx), so the first paint is right. "system" removes it and the CSS follows
+ * prefers-color-scheme.
  */
 export type ThemeChoice = 'system' | 'light' | 'dark';
-export const THEME_COOKIE = 'bedo_theme';
-
-export function themeFromCookie(value: string | undefined): 'light' | 'dark' | undefined {
-  return value === 'light' || value === 'dark' ? value : undefined;
-}
+const THEME_COOKIE = 'bedo_theme';
 
 export function currentTheme(): ThemeChoice {
   if (typeof document === 'undefined') return 'system';
-  return themeFromCookie(document.documentElement.dataset.theme) ?? 'system';
+  const { theme } = document.documentElement.dataset;
+  return theme === 'light' || theme === 'dark' ? theme : 'system';
 }
 
 export function applyTheme(choice: ThemeChoice): void {

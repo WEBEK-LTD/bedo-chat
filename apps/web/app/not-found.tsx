@@ -1,6 +1,5 @@
 import { BrandIcon } from '@bedo/ui';
 import type { Metadata } from 'next';
-import Link from 'next/link';
 
 export const metadata: Metadata = { title: 'Not found · Bedo Family' };
 
@@ -14,9 +13,10 @@ export default function NotFound() {
     <main className="flex min-h-full flex-col items-center justify-center gap-3 px-4 text-center">
       <BrandIcon size={64} />
       <p className="text-sm text-ink-secondary">This page does not exist.</p>
-      <Link href="/" className="text-sm font-medium text-accent hover:underline">
+      {/* A plain link: the page it leads to is a file (D-75). */}
+      <a href="/" className="text-sm font-medium text-accent hover:underline">
         Go to Bedo Family
-      </Link>
+      </a>
     </main>
   );
 }

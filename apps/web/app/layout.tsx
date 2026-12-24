@@ -1,9 +1,7 @@
 import type { Metadata, Viewport } from 'next';
-import { cookies } from 'next/headers';
-import { connection } from 'next/server';
 import type { ReactNode } from 'react';
+import { THEME_SCRIPT } from '../csp.mjs';
 import { SessionProvider } from './_lib/session';
-import { THEME_COOKIE, themeFromCookie } from './_lib/theme';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -40,15 +38,17 @@ export const viewport: Viewport = {
 };
 
 /**
- * D-31: pages are rendered per request so each response carries the nonce of its Content-Security-Policy
- * (proxy.ts); a page built ahead of time could not.
+ * D-75: the pages are made once, when the site is built, and are the same for everybody. So they come from Netlify's
+ * nearest city at once, and nothing in here may ask who is there (no cookies, no headers): that is the browser's part.
  */
-export default async function RootLayout({ children }: { children: ReactNode }) {
-  await connection();
-  // D-48: the theme the person chose (Settings -> Appearance), so the first paint is already right.
-  const theme = themeFromCookie((await cookies()).get(THEME_COOKIE)?.value);
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" dir="ltr" data-theme={theme}>
+    // The script below sets data-theme before React takes the page over.
+    <html lang="en" dir="ltr" suppressHydrationWarning>
+      <head>
+        {/* D-48: the theme the person chose (Settings -> Appearance), so the first paint is already right. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body>
         <SessionProvider>{children}</SessionProvider>
       </body>

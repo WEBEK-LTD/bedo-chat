@@ -3,10 +3,10 @@
 import { listSecurityNotices, markSecurityNoticesRead, type SecurityNoticesResponseNoticesItem as SecurityNotice } from '@bedo/api-client';
 import { BrandIcon, Icon } from '@bedo/ui';
 import { badgeCount } from '@bedo/contracts';
-import { useRouter } from 'next/navigation';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { MessagingProvider, useMessaging, useMessagingStore } from '../_lib/messaging/context';
 import { offerAndroidApp, PLAY_STORE_URL, snoozeAppBanner } from '../_lib/get-app';
+import { isInviteCode, takeInvite } from '../_lib/invite';
 import { appSetBadge } from '../_lib/native-app';
 import { enablePush, pushBannerSnoozed, pushTurnedOff, resumePush, snoozePushBanner } from '../_lib/push';
 import { useSession } from '../_lib/session';
@@ -17,16 +17,14 @@ import { ChatView } from './chat/chat-view';
 import { JoinDialog, NewChannelDialog, NewGroupDialog } from './chat/groups';
 import { SettingsDrawer, type SettingsSection } from './settings/settings-drawer';
 import { noticeText } from './settings/notifications-panel';
-import { Button } from './ui';
-
-const JOIN_KEY = 'bedo-join-code';
+import { Button, Loading } from './ui';
 
 /**
- * Chat interface (spec §23). Only signed-in accounts with a name reach it (P-03). Account settings open
- * as a panel inside it. Phase 3: the chat list and private chats, on this one route (/).
+ * Chat interface (spec §23). Only signed-in accounts with a name reach it (P-03); everybody else is shown the sign-in
+ * screen (screens.tsx). Account settings open as a panel inside it. Phase 3: the chat list and private chats, on this one
+ * route (/).
  */
 export function ChatShell() {
-  const router = useRouter();
   const { state } = useSession();
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [alert, setAlert] = useState<SecurityNotice | null>(null);
@@ -35,19 +33,6 @@ export function ChatShell() {
   /** 2026-12-11: an Android phone's browser is offered the Android app (its notifications), before Web Push. */
   const [offerApp, setOfferApp] = useState(false);
   useEffect(() => setOfferApp(offerAndroidApp()), []);
-
-  useEffect(() => {
-    if (state.status === 'signedOut' || (state.status === 'signedIn' && !state.me.profileComplete)) {
-      // An invite link opened while signed out is remembered for after sign-in (this tab only).
-      const code = new URLSearchParams(window.location.search).get('join');
-      try {
-        if (code) sessionStorage.setItem(JOIN_KEY, code);
-      } catch {
-        // Storage unavailable: the link has to be opened again after sign-in.
-      }
-      router.replace('/login');
-    }
-  }, [state, router]);
 
   const signedIn = state.status === 'signedIn' && state.me.profileComplete;
 
@@ -67,9 +52,7 @@ export function ChatShell() {
     return () => window.removeEventListener('focus', onFocus);
   }, [signedIn, loadAlerts]);
 
-  if (!signedIn) {
-    return <div className="grid h-full place-items-center text-sm text-ink-secondary">Loading…</div>;
-  }
+  if (!signedIn) return <Loading />;
   const me = state.me;
 
   async function turnOnPush() {
@@ -175,15 +158,8 @@ function ChatArea({
         setMayCreateChannels(permissions.createChannels);
       })
       .catch(() => undefined);
-    // Phase 5: an invite link (https://bedochat.com/?join=<code>) opens its preview once signed in.
-    let code = new URLSearchParams(window.location.search).get('join');
-    try {
-      code ??= sessionStorage.getItem(JOIN_KEY);
-      sessionStorage.removeItem(JOIN_KEY);
-    } catch {
-      // Storage unavailable.
-    }
-    if (code && /^[A-Za-z0-9_-]{22}$/.test(code)) setJoinCode(code);
+    const invite = takeInvite();
+    if (invite) setJoinCode(invite);
   }, [store]);
   // Phase 7: a notification opens its chat: ?chat=<id> when the app was closed, a message from the service worker
   // when it was open.
@@ -204,7 +180,7 @@ function ChatArea({
       const url = (event as CustomEvent<unknown>).detail;
       if (typeof url !== 'string') return;
       const join = new URL(url, window.location.origin).searchParams.get('join');
-      if (join && /^[A-Za-z0-9_-]{22}$/.test(join)) {
+      if (isInviteCode(join)) {
         setJoinCode(join);
         return;
       }

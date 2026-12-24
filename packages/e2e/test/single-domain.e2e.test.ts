@@ -4,6 +4,7 @@ import { ADMIN_PASSWORD, ADMIN_URL, API_URL, createAdmin, launchBrowser, query, 
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
 const STUDENT = '+201000002001';
+const MOVING = '+201000002002';
 const ADMIN = '+201000002901';
 
 /**
@@ -24,7 +25,7 @@ describe.runIf(enabled)('one site: /, /login, /admin, /admin/login, /api (D-36)'
   beforeAll(async () => {
     stack = await startStack();
     browser = await launchBrowser();
-    await query(stack.ownerUrl, 'insert into app.academy_phone_list (phone, added_by) values ($1, gen_random_uuid())', [STUDENT]);
+    for (const phone of [STUDENT, MOVING]) await query(stack.ownerUrl, 'insert into app.academy_phone_list (phone, added_by) values ($1, gen_random_uuid())', [phone]);
   });
 
   afterAll(async () => {
@@ -200,6 +201,68 @@ describe.runIf(enabled)('one site: /, /login, /admin, /admin/login, /api (D-36)'
     });
     expect(adminCalls).toEqual([401, 401, 401]);
     expect((await query(stack.ownerUrl, "select 1 from app.academy_phone_list where phone = '+201000002999'")).rowCount).toBe(0);
+  });
+
+  /** The pages (not their files or the API's answers) that this tab asks the site for, from here on. */
+  function askedPages(page: Page): string[] {
+    const pages: string[] = [];
+    page.on('request', (request) => {
+      const { pathname, search } = new URL(request.url());
+      if (request.resourceType() === 'document' || request.headers()['rsc'] || search.includes('_rsc')) pages.push(`${pathname}${search}`);
+    });
+    return pages;
+  }
+
+  it('D-75: signs in and out without asking the site for another page', async () => {
+    const { page } = await newContext();
+    const pages = askedPages(page);
+    await page.goto(`${WEB_URL}/`);
+    await page.getByLabel('Phone number').fill(MOVING);
+    expect(page.url()).toBe(`${WEB_URL}/login`);
+    expect(await page.title()).toBe('Sign in · Bedo Family');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('Verification code').fill(await waitForCode(stack, MOVING));
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByLabel('Name').fill('Moving Student');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByText('No chats yet.').waitFor();
+    expect(page.url()).toBe(`${WEB_URL}/`);
+    expect(await page.title()).toBe('Bedo Family');
+    // The other way: opened at the sign-in address by someone who is signed in.
+    await page.goto(`${WEB_URL}/login`);
+    await page.getByText('No chats yet.').waitFor();
+    expect(page.url()).toBe(`${WEB_URL}/`);
+    expect(await page.title()).toBe('Bedo Family');
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Log out' }).click();
+    await page.getByLabel('Phone number').waitFor();
+    expect(page.url()).toBe(`${WEB_URL}/login`);
+    expect(await page.title()).toBe('Sign in · Bedo Family');
+    expect(pages).toEqual(['/', '/login']);
+  });
+
+  it('D-75: opens the page itself when the other screen is not there any more, because another version is out', async () => {
+    const { page } = await newContext();
+    const pages = askedPages(page);
+    const own = await (await fetch(`${SITE_URL}/login`)).text();
+    let missing = 0;
+    await page.route('**/_next/static/chunks/*.js', async (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (own.includes(pathname) || pages.at(-1) !== '/login') return route.continue();
+      missing += 1;
+      return route.fulfill({ status: 404, contentType: 'text/html', body: 'Not found' });
+    });
+    await page.goto(`${WEB_URL}/login`);
+    await stack.clearCooldown(MOVING);
+    const previous = await stack.latestCode(MOVING);
+    await page.getByLabel('Phone number').fill(MOVING);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('Verification code').fill(await waitForCode(stack, MOVING, previous));
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByText('No chats yet.').waitFor();
+    expect(page.url()).toBe(`${WEB_URL}/`);
+    expect(missing).toBeGreaterThan(0);
+    expect(pages).toEqual(['/login', '/']);
   });
 
   it('signs an admin in on /admin/login, keeps the dashboard at /admin across reloads, and signs out', async () => {

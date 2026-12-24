@@ -103,22 +103,27 @@ describe.runIf(enabled)('Phase 3 messaging in the browser (one site, Postgres, S
     watch(page, 'csp');
     const web = await page.goto(`${WEB_URL}/login`);
     const webPolicy = web!.headers()['content-security-policy'] ?? '';
-    expect(webPolicy).toMatch(/script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'strict-dynamic'/);
+    // Script files of the site, and the one short script for the theme by its hash (D-75).
+    expect(webPolicy).toMatch(/script-src 'self' 'sha256-[A-Za-z0-9+/]{43}=';/);
     expect(webPolicy).toContain("default-src 'none'");
     expect(webPolicy).toContain("frame-ancestors 'none'");
     // D-36: the API is the site itself ('self'); realtime is the Supabase project's WebSocket (here its stand-in).
     expect(webPolicy).toContain("connect-src 'self' https://localhost:3400 wss://localhost:3400;");
     expect(webPolicy).not.toMatch(/unsafe-inline|unsafe-eval/);
-    // A fresh nonce on every response.
-    const again = await page.goto(`${WEB_URL}/login`);
-    expect(again!.headers()['content-security-policy']).not.toBe(webPolicy);
+    await page.getByLabel('Phone number').waitFor();
+    const root = await page.goto(`${WEB_URL}/`);
+    expect(root!.headers()['content-security-policy']).toBe(webPolicy);
+    await page.getByLabel('Phone number').waitFor();
     const admin = await page.goto(`${ADMIN_URL}/login`);
     expect(admin!.headers()['content-security-policy']).toBe(ADMIN_CSP);
     await page.getByLabel('Phone number').waitFor();
     // The not-found page is styled without inline styles.
     const missing = await page.goto(`${WEB_URL}/no-such-page`);
     expect(missing!.status()).toBe(404);
+    expect(missing!.headers()['content-security-policy']).toBe(webPolicy);
     await page.getByText('This page does not exist.').waitFor();
+    await page.getByRole('link', { name: 'Go to Bedo Family' }).click();
+    await page.getByLabel('Phone number').waitFor();
     expect(violations).toEqual([]);
   });
 

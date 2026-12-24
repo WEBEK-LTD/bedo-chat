@@ -12,6 +12,7 @@ import { encryptWaabekApiKey } from '@bedo/server-crypto';
 import pg from 'pg';
 import { type Browser, chromium } from 'playwright-core';
 import { WebSocket, WebSocketServer } from 'ws';
+import { webCsp } from '../../../apps/web/csp.mjs';
 import { passOn } from '../../../apps/web/front.mjs';
 import { headersFor, readSiteRules, resolveStatic } from '../../../scripts/netlify-site-rules.mjs';
 
@@ -395,15 +396,23 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 /**
+ * D-75: the pages' policy in netlify.toml names the live site's Supabase project and asks for https (scripts/csp.test.mjs
+ * keeps it as it is written here). In these tests localhost:3400 stands in for the project, and there is no https.
+ */
+const LIVE_POLICY = webCsp({ storage: 'https://cspnnzoyuyxjiyhwzgqj.supabase.co', https: true });
+const PAGES_POLICY = webCsp({ storage: SERVICES_URL });
+
+/**
  * Local stand-in for the one Netlify site (D-26, D-36), in Netlify's order. The web app's public/ folder (which holds
- * the Admin Dashboard export under admin/) is what Netlify publishes as static files: a GET or HEAD that
- * Netlify's static file matching resolves to one of those files is answered with that file and the site's
- * [[headers]] for the path (apps/web/netlify.toml). Everything else goes to the Next.js server (`next start`),
- * as on Netlify, where the server function (path /*, preferStatic) comes before redirect rules. With `edge` (D-74),
- * /api is answered before all of that by the front, as Netlify runs it.
+ * the Admin Dashboard export under admin/, and at the end of the build the web app's own two pages, D-75) is what Netlify
+ * publishes as static files: a GET or HEAD that Netlify's static file matching resolves to one of those files is answered
+ * with that file and the site's [[headers]] for the path (apps/web/netlify.toml). Everything else goes to the Next.js
+ * server (`next start`), as on Netlify, where the server function (path /*, preferStatic) comes before redirect rules.
+ * With `edge` (D-74), /api is answered before all of that by the front, as Netlify runs it.
  */
 export function startNetlifySite(port: number, nextOrigin: string, edge: { secret: string } | null = null): Promise<http.Server> {
   const rules = readSiteRules();
+  for (const { values } of rules.headers) if (values['Content-Security-Policy'] === LIVE_POLICY) values['Content-Security-Policy'] = PAGES_POLICY;
   const publicDir = path.join(repoRoot, 'apps/web/public');
   const atEdge = async (request: http.IncomingMessage, response: http.ServerResponse, secret: string) => {
     const headers = new Headers();

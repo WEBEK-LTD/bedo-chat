@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
-import { storageOrigin } from './csp.mjs';
+import { storageOrigin, WEB_HEADERS, webCsp } from './csp.mjs';
 import { apiOrigin } from './front.mjs';
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
@@ -30,13 +30,10 @@ if (process.env.NEXT_PUBLIC_STORAGE_ORIGIN) {
 // requests on to it, and the API itself is not built into the site. Without it (as today) nothing here changes.
 const apiServer = process.env.BEDO_API_ORIGIN ? apiOrigin(process.env.BEDO_API_ORIGIN) : null;
 
-const securityHeaders = [
-  { key: 'X-Frame-Options', value: 'DENY' },
-  { key: 'X-Content-Type-Options', value: 'nosniff' },
-  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-  // Camera, microphone and screen capture stay available to this origin for calls (spec §5, §16).
-  { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), display-capture=(self), geolocation=()' },
-];
+const securityHeaders = Object.entries(WEB_HEADERS).map(([key, value]) => ({ key, value }));
+// D-31: the policy that Netlify sends with the ready pages (D-75), here for what the server answers itself: "not found",
+// and every page in development. The API's answers are data and need none.
+const policy = webCsp({ storage: process.env.NEXT_PUBLIC_STORAGE_ORIGIN || undefined, dev: process.env.NODE_ENV === 'development' });
 
 const config: NextConfig = {
   reactStrictMode: true,
@@ -76,7 +73,10 @@ const config: NextConfig = {
     };
   },
   async headers() {
-    return [{ source: '/:path*', headers: securityHeaders }];
+    return [
+      { source: '/:path*', headers: securityHeaders },
+      { source: '/((?!api/|api$).*)', headers: [{ key: 'Content-Security-Policy', value: policy }] },
+    ];
   },
 };
 

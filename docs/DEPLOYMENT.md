@@ -243,11 +243,10 @@ Notes kept from earlier phases:
   Firefox 90+, Safari 16.4+). Older browsers are refused, not let through.
 - **Admins**: the student app and the Admin Dashboard share one origin, so sign in to the dashboard in a
   separate browser profile from any student account.
-- **Content-Security-Policy (D-31)**: the student app's pages send a strict policy with a fresh nonce per
-  response (`apps/web/proxy.ts`, run by Netlify as an edge function), the Admin Dashboard's pages the fixed
-  policy in `netlify.toml`. Scripts and styles come from the site only; data from the site itself (which
-  includes the API) and, with `NEXT_PUBLIC_STORAGE_ORIGIN`, from the Supabase project (pictures and the
-  realtime WebSocket).
+- **Content-Security-Policy (D-31, D-75)**: the student app's pages and the Admin Dashboard's are files, and Netlify
+  sends each with its fixed policy from `netlify.toml`. Scripts and styles come from the site only; data from the site
+  itself (which includes the API) and from the one Supabase project (pictures and the realtime WebSocket). That project
+  is named twice in `netlify.toml`, in `NEXT_PUBLIC_STORAGE_ORIGIN` and in the policy; a test keeps the two the same.
 - **Service worker**: `/sw.js` (notifications only) has the scope `/`, which also covers `/admin`. It has no
   fetch handler and caches nothing; keep it that way.
 

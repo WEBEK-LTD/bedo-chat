@@ -49,10 +49,10 @@ test("Netlify's static file matching serves the admin pages, and only them, from
   assert.deepEqual(staticCandidates('/sw.js'), ['/sw.js']);
   const root = mkdtempSync(path.join(tmpdir(), 'bedo-site-'));
   try {
-    // The layout of apps/web/public after the build: the student's sw.js and the admin export.
+    // The layout of apps/web/public after the build: the student's sw.js and pages (D-75) and the admin export.
     mkdirSync(path.join(root, 'admin', 'login'), { recursive: true });
     mkdirSync(path.join(root, 'admin', '_next', 'static', 'chunks'), { recursive: true });
-    for (const file of ['sw.js', 'admin/index.html', 'admin/login.html', 'admin/login.txt', 'admin/login/__next._tree.txt', 'admin/_next/static/chunks/a.js']) {
+    for (const file of ['sw.js', 'index.html', 'login.html', 'admin/index.html', 'admin/login.html', 'admin/login.txt', 'admin/login/__next._tree.txt', 'admin/_next/static/chunks/a.js']) {
       writeFileSync(path.join(root, file), '');
     }
     const served = (request) => {
@@ -66,8 +66,11 @@ test("Netlify's static file matching serves the admin pages, and only them, from
     assert.equal(served('/admin/login.txt'), 'admin/login.txt');
     assert.equal(served('/admin/_next/static/chunks/a.js'), 'admin/_next/static/chunks/a.js');
     assert.equal(served('/sw.js'), 'sw.js');
-    // Student pages and anything unknown go to the Next.js server.
-    for (const request of ['/', '/login', '/admin/unknown', '/administrator', '/api/v1/me']) {
+    assert.equal(served('/'), 'index.html');
+    assert.equal(served('/login'), 'login.html');
+    assert.equal(served('/login/'), 'login.html');
+    // The API and anything unknown go to the Next.js server.
+    for (const request of ['/admin/unknown', '/administrator', '/api', '/api/', '/api/v1/me', '/api/v1/auth/login', '/logins']) {
       assert.equal(served(request), null, request);
     }
   } finally {
@@ -85,9 +88,8 @@ test('admin pages and files keep the Admin Dashboard security headers; student p
   }
   assert.equal(headersFor(rules, '/admin/_next/static/chunks/a.js')['Cache-Control'], 'public, max-age=31536000, immutable');
   assert.equal(headersFor(rules, '/admin/login')['Cache-Control'], undefined);
-  for (const request of ['/', '/login', '/sw.js', '/administrator']) {
-    assert.deepEqual(headersFor(rules, request), {}, request);
-  }
+  for (const request of ['/', '/login']) assert.notEqual(headersFor(rules, request)['Content-Security-Policy'], ADMIN_CSP, request);
+  for (const request of ['/sw.js', '/administrator']) assert.deepEqual(headersFor(rules, request), {}, request);
 });
 
 test('the site config keeps one build and one publish directory, and no server secrets', async () => {
@@ -115,8 +117,12 @@ test('the web build always builds the admin export first, and neither build is r
   }
   const pkg = JSON.parse(read('apps/web/package.json'));
   // D-74: api-front.mjs takes away an edge function that an earlier build left, or makes one when the API is on a server.
-  assert.equal(pkg.scripts.build, 'node ../../scripts/bundle-admin-into-web.mjs && node ../../scripts/api-front.mjs && next build');
-  assert.match(read('.gitignore'), /^apps\/web\/public\/admin\/$/m);
+  // D-75: ready-pages.mjs puts the pages of this build into public/.
+  assert.equal(
+    pkg.scripts.build,
+    'node ../../scripts/bundle-admin-into-web.mjs && node ../../scripts/api-front.mjs && next build && node ../../scripts/ready-pages.mjs',
+  );
+  for (const made of ['admin/', 'index.html', 'login.html']) assert.ok(read('.gitignore').split('\n').includes(`apps/web/public/${made}`), made);
 });
 
 /** The value of `key` in a `[table]` of a netlify.toml (string values only). */

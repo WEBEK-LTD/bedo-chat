@@ -113,8 +113,8 @@ variable must be classified as secret or non-secret in `packages/config` — a t
 `pnpm check:bundles` scans every file the web and admin apps serve to browsers (`.next/static`,
 prerendered pages in `.next/server/app`, and `public/`) for those variable names, the Waabek host, and the
 actual secret values found in the environment and in `apps/web/.env*`, `apps/api/.env` and
-`packages/db/.env`. It cannot see pages rendered per request or values that were encoded or split, so the
-rule still holds in code review: browser code never reads server variables.
+`packages/db/.env`. All pages are made by the build (D-75), so it sees all of them, but not values that were encoded or
+split, so the rule still holds in code review: browser code never reads server variables.
 
 No hosting provider, region or domain is hard-coded (D-10): production values are supplied through these
 variables and confirmed with the owner before deployment.

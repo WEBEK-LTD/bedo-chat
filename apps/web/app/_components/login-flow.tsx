@@ -2,7 +2,6 @@
 
 import { requestSignInCode, updateMe, verifySignInCode, verifyTwoStep } from '@bedo/api-client';
 import { PROFILE_RULES } from '@bedo/contracts';
-import { useRouter } from 'next/navigation';
 import { type FormEvent, useEffect, useState } from 'react';
 import { ApiError, browserDeviceName, errorMessage } from '../_lib/api';
 import { useSession } from '../_lib/session';
@@ -34,10 +33,10 @@ function useNow(active: boolean): number {
 
 /**
  * Sign-in (spec §1, D-06, D-11): phone number → WhatsApp code → 2-Step password if set → name for a new
- * account (P-03). The answer to a phone number is the same whether or not it is on the academy list.
+ * account (P-03). The answer to a phone number is the same whether or not it is on the academy list. Once signed in with
+ * a name, the chats take this screen's place (screens.tsx).
  */
 export function LoginFlow() {
-  const router = useRouter();
   const session = useSession();
   const [step, setStep] = useState<Step>({ kind: 'phone' });
   const [phone, setPhone] = useState('');
@@ -50,17 +49,9 @@ export function LoginFlow() {
 
   const { state } = session;
   useEffect(() => {
-    if (state.status === 'signedOut') {
-      setStep((current) => (current.kind === 'name' ? { kind: 'phone' } : current));
-      return;
-    }
-    if (state.status !== 'signedIn') return;
-    if (state.me.profileComplete) {
-      router.replace('/');
-    } else {
-      setStep({ kind: 'name' });
-    }
-  }, [state, router]);
+    if (state.status === 'signedOut') setStep((current) => (current.kind === 'name' ? { kind: 'phone' } : current));
+    else if (state.status === 'signedIn' && !state.me.profileComplete) setStep({ kind: 'name' });
+  }, [state]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
