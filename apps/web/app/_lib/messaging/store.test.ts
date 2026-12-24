@@ -1,7 +1,12 @@
 import { setTransport } from '@bedo/api-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
+import type * as Cache from './cache';
 import { MessagingStore, topicMessages } from './store';
+
+/** What the device kept from the last time (null: nothing, as on a new device). */
+const { device } = vi.hoisted(() => ({ device: { kept: null as Cache.CachedState | null } }));
+vi.mock('./cache', async (original) => ({ ...(await original<typeof Cache>()), loadCache: async () => device.kept }));
 
 describe('messages waiting to be sent', () => {
   /** What the server answers to the next messages: null takes one, an error refuses it. */
@@ -172,5 +177,74 @@ describe('the loaded messages when everything is loaded again after a long absen
     expect(loadedInTopic()).toEqual(['1001-1100']);
     await overtaken(() => store.openTopic('chat', exam));
     expect(loadedInTopic()).toEqual(['2051-2100']);
+  });
+});
+
+describe('opening the app again (D-73)', () => {
+  let asked: string[];
+  /** The requests on their way, answered when the test says so, with the newest update the server had then. */
+  let waiting: Array<{ path: string; answer: (seq: number) => void }>;
+  let store: MessagingStore;
+  const answer = async (path: string, seq: number) => {
+    const at = waiting.findIndex((request) => request.path === path);
+    expect(at, `${path} is waited for`).toBeGreaterThanOrEqual(0);
+    waiting.splice(at, 1)[0]!.answer(seq);
+    await vi.advanceTimersByTimeAsync(10);
+  };
+  const synced = () => asked.filter((path) => path.startsWith('/v1/sync'));
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    for (const name of ['window', 'document']) vi.stubGlobal(name, { addEventListener: () => undefined, removeEventListener: () => undefined });
+    device.kept = { userId: 'ana', seq: 7, chats: [], messages: {}, folders: [], outbox: [] };
+    asked = [];
+    waiting = [];
+    setTransport(async <T>(path: string) => {
+      const url = new URL(path, 'https://site.test');
+      asked.push(url.pathname + url.search);
+      const seq = await new Promise<number>((resolve) => waiting.push({ path: url.pathname, answer: resolve }));
+      switch (url.pathname) {
+        case '/v1/realtime/heartbeat':
+          return { seq } as T;
+        case '/v1/realtime/channel':
+          return { enabled: false } as T;
+        case '/v1/sync':
+          return { seq, updates: [], hasMore: false, resync: false, chats: [], messages: [], folders: null } as T;
+        default:
+          throw new ApiError(404, 'NOT_FOUND', 'Not found.');
+      }
+    });
+    store = new MessagingStore();
+    await store.start('ana');
+    await vi.advanceTimersByTimeAsync(10);
+  });
+
+  afterEach(() => {
+    store.stop();
+    device.kept = null;
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('asks at once for what came meanwhile, without waiting for the heartbeat', async () => {
+    expect(asked).toEqual(['/v1/realtime/heartbeat', '/v1/sync?since=7']);
+    await answer('/v1/sync', 9);
+    await answer('/v1/realtime/heartbeat', 9);
+    expect(synced()).toHaveLength(1);
+  });
+
+  it('does not ask twice when the heartbeat is answered first', async () => {
+    await answer('/v1/realtime/heartbeat', 9);
+    await answer('/v1/sync', 9);
+    expect(synced()).toHaveLength(1);
+  });
+
+  it('asks again when the heartbeat knows of something newer', async () => {
+    await answer('/v1/realtime/heartbeat', 12);
+    await answer('/v1/sync', 9);
+    expect(synced()).toEqual(['/v1/sync?since=7', '/v1/sync?since=9']);
+    // Once: a server that never gets there is not asked without end.
+    await answer('/v1/sync', 9);
+    expect(synced()).toHaveLength(2);
   });
 });

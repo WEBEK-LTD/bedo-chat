@@ -232,6 +232,8 @@ export class MessagingStore {
   private httpSyncing = false;
   /** A sync was asked for while one was running: run once more after it. */
   private syncAgain = false;
+  /** Up to which seq the running sync has to get, as a heartbeat answered meanwhile says; else it runs once more too. */
+  private syncUpTo = 0;
   /** Each start() gets a new number, so a start overtaken by stop() and another start() gives up after its await. */
   private run = 0;
   private readonly lastTypingSent = new Map<string, number>();
@@ -322,7 +324,11 @@ export class MessagingStore {
     this.pollTimer = setInterval(() => {
       if (!this.realtime.live) void this.httpSync();
     }, POLL_MS);
-    if (!cached) {
+    if (cached) {
+      // D-73: what came while the app was closed is asked for at once, next to the first heartbeat and not only after it:
+      // one way to the server and back less before it shows.
+      void this.httpSync();
+    } else {
       // Without a cache, show the chat list as soon as possible, even before the first heartbeat.
       void this.fullFetch(null).catch(() => undefined);
     }
@@ -418,7 +424,7 @@ export class MessagingStore {
     if (!this.initialized) {
       await this.fullFetch(serverSeq).catch(() => undefined);
     } else if (serverSeq !== this.seq) {
-      await this.httpSync();
+      await this.httpSync(serverSeq);
     }
     // A heartbeat means the server is reachable: messages kept because the device was offline are sent now (the
     // first heartbeat also sends what was waiting when the page was closed), and what was read meanwhile.
@@ -506,25 +512,28 @@ export class MessagingStore {
   }
 
   /**
-   * Fetches the updates after this device's seq (P-17), page by page. Signals, heartbeats and the poll ask for
-   * it; requests that arrive while one runs collapse into one more round.
+   * Fetches the updates after this device's seq (P-17), page by page. The start, signals, heartbeats and the poll ask
+   * for it; requests that arrive while one runs collapse into one more round. `upTo`: the server is known to be there,
+   * so a running one that gets that far is enough.
    */
-  private async httpSync(): Promise<void> {
+  private async httpSync(upTo?: number): Promise<void> {
     if (!this.initialized) return;
     if (this.httpSyncing) {
-      this.syncAgain = true;
+      if (upTo === undefined) this.syncAgain = true;
+      else this.syncUpTo = Math.max(this.syncUpTo, upTo);
       return;
     }
     this.httpSyncing = true;
     try {
       do {
         this.syncAgain = false;
+        this.syncUpTo = 0;
         for (let page = 0; page < 20; page += 1) {
           const result = cast<SyncResponse>(await fetchSync({ since: this.seq }));
           const more = await this.applySync(result);
           if (!more) break;
         }
-      } while (this.syncAgain && !this.stopped);
+      } while ((this.syncAgain || this.seq < this.syncUpTo) && !this.stopped);
     } catch {
       // Offline: try again on the next heartbeat or poll.
     } finally {
