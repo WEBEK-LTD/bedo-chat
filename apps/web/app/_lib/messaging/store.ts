@@ -190,10 +190,12 @@ const ANSWER_LIMIT_MS = 20_000;
 const cast = <T>(value: unknown) => value as T;
 
 /**
- * An answer that a newer one overtook on the way: a chat's last number only ever goes up, so a smaller one is from
- * before a message this device already knows (the list would show the message before it again).
+ * An answer that a newer one overtook on the way. A chat's last number and how far the user has read only ever go up, so
+ * a smaller one is from before something this device already knows: the list would show the message before it again, or
+ * the chat would look unread again (and "read" would be sent once more).
  */
-const overtaken = (chat: Chat, known: Chat | undefined) => known !== undefined && chat.lastSeq < known.lastSeq;
+const overtaken = (chat: Chat, known: Chat | undefined) =>
+  known !== undefined && (chat.lastSeq < known.lastSeq || (chat.lastSeq === known.lastSeq && chat.readSeq < known.readSeq));
 
 /**
  * A newest page that everything being loaded again overtook on the way (after a long absence): it ends before the

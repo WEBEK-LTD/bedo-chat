@@ -273,3 +273,41 @@ describe('opening the app (D-73)', () => {
     expect(synced()).toHaveLength(1);
   });
 });
+
+describe('reading a chat', () => {
+  afterEach(() => {
+    device.kept = null;
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('stays read when an answer arrives late that the server gave before it knew', async () => {
+    vi.useFakeTimers();
+    for (const name of ['window', 'document']) vi.stubGlobal(name, { addEventListener: () => undefined, removeEventListener: () => undefined });
+    const chat = (readSeq: number) => ({ id: 'chat', type: 'group', peer: null, lastSeq: 14, readSeq, markedUnread: false, lastMessageAt: null, createdAt: '2026-12-01T00:00:00.000Z' });
+    device.kept = { userId: 'ana', seq: 7, chats: [chat(13) as unknown as Cache.CachedState['chats'][number]], messages: {}, folders: [], outbox: [] };
+    const read: number[] = [];
+    let answerSync: () => void = () => undefined;
+    setTransport(async <T>(path: string, init: RequestInit) => {
+      if (path.startsWith('/v1/sync')) {
+        await new Promise<void>((resolve) => (answerSync = resolve));
+        return { seq: 8, updates: [], hasMore: false, resync: false, chats: [chat(13)], messages: [], folders: null } as T;
+      }
+      if (path === '/v1/chats/chat/read') {
+        read.push((JSON.parse(String(init.body)) as { seq: number }).seq);
+        return chat(14) as T;
+      }
+      throw new ApiError(404, 'NOT_FOUND', 'Not found.');
+    });
+    const store = new MessagingStore();
+    await store.start('ana');
+    await vi.advanceTimersByTimeAsync(10);
+    await store.markRead('chat');
+    answerSync();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(store.getSnapshot().chats.chat).toMatchObject({ lastSeq: 14, readSeq: 14 });
+    await store.markRead('chat');
+    expect(read).toEqual([14]);
+    store.stop();
+  });
+});
