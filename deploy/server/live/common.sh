@@ -120,15 +120,20 @@ point_to() { # point_to <release>: what starts from now on is this version. One 
 }
 
 put_in_place() { # the program in $RELEASE takes the place of the one that works here, and nobody notices it
-  local before stand
+  local before line said stand
   while_nothing_moves
   stand=$(stand_here) || stop "this server's database does not answer: systemctl status bedo-live-db"
   ln -sfn "$RELEASE/migrations" "$PROGRAM/migrations" # where the keeper finds the text of an update that one of the two has
   if [ "$stand" = open ]; then
     # The site works with this database, so its updates are run here. The old one gets them from here (keeper-main.js).
     # As on the website they only add something, so the program that works now goes on with them.
-    runuser -u bedo-db -- env 'DATABASE_URL=postgresql://postgres@%2Frun%2Fbedo-live-db/bedo' "MIGRATIONS_DIR=$RELEASE/migrations" \
-      "$RELEASE/node" "$RELEASE/node_modules/@bedo/db/dist/cli.js" migrate | sed 's/^/  /'
+    # One that does not work leaves nothing behind, and the program that needs it is left out.
+    said=$(runuser -u bedo-db -- env 'DATABASE_URL=postgresql://postgres@%2Frun%2Fbedo-live-db/bedo' "MIGRATIONS_DIR=$RELEASE/migrations" \
+      "$RELEASE/node" "$RELEASE/node_modules/@bedo/db/dist/cli.js" migrate 2>&1) || {
+      printf '%s\n' "$said" >&2
+      stop "an update of the database does not work: $(grep -iE 'error' <<< "$said" | tail -n 1)"
+    }
+    while IFS= read -r line; do echo "  $line"; done <<< "$said"
   fi
   [ "$stand" = none ] || own bedo -f "$RELEASE/sql/site-move-functions.sql" > /dev/null
   before=$(readlink "$CURRENT" || true)
