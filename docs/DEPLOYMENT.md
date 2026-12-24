@@ -194,6 +194,8 @@ server first.
 change here. Change a key in both places: here, and on the server with `bedo-live key NAME`, which asks for the new value,
 tries it and keeps the old one if it does not work. `ACCESS_TOKEN_SECRET`, `ADMIN_TOTP_KEY` and `SETTINGS_ENCRYPTION_KEY`
 stay as they are for good. `DATABASE_URL` here stays the one of the old database, which goes on as a reserve.
+Do not publish a deploy from before D-76 again in Netlify's list as long as the site works on the server: that version knows
+only the old database, which is closed then, and everybody would get an error.
 
 **Previews.** Every deploy of the site runs the API. Do not open pull requests or branch deploys against this site
 while the variables apply to all deploy contexts: a preview would be a second, unreviewed API on the production

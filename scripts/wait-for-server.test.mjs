@@ -87,9 +87,18 @@ test('a site that does not answer, or is on its way, is asked again for a minute
     assert.match(gone.go, /do not wait for that/);
     assert.equal(gone.seconds, 60);
   }
-  // A short cut in the middle of the waiting begins the minute anew.
+});
+
+test('a server that was there without the version, and is away for a while then, is waited for', async () => {
   const waiting = open({ running: before, main: mine, looked: null, failed: null });
-  assert.match((await wait([...Array(20).fill(waiting), ...Array(8).fill(away), waiting, ...Array(8).fill(away), ready])).go, /has this version/);
+  for (const away of [new Error('fetch failed'), { site: 'closed', server: 'away' }]) {
+    const back = await wait([waiting, ...Array(40).fill(away), open({ running: mine, main: mine, looked: null, failed: null })]);
+    assert.match(back.go, /has this version/);
+    assert.equal(back.seconds, 205);
+    const gone = await wait([away, waiting, away]);
+    assert.match(gone.fail, /This build does not wait any longer/);
+    assert.equal(gone.seconds, 600);
+  }
 });
 
 test('only the build of the live site waits', () => {

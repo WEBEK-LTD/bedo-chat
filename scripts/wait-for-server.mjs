@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 export const QUESTION = '/api/health/server?unless=open';
 /** Longer than the server needs for a version, also when it has to try it twice. Netlify ends a build after 18 minutes. */
 const LIMIT_MS = 10 * 60_000;
-/** For so long no answer, or one that will not stay as it is, counts as nothing. */
+/** For so long no answer, or one that will not stay as it is, counts as nothing. After that the pages do not wait for it. */
 const UNCLEAR_MS = 60_000;
 const EVERY_MS = 5_000;
 
@@ -52,15 +52,16 @@ export function verdict(answer, commit, began) {
  */
 export async function waitForServer({ commit, ask, say = () => undefined, now = Date.now, pause = sleep }) {
   const began = now();
-  let clear = began;
+  let behind = false;
   let said = '';
   for (;;) {
     const { go, fail, wait, unclear } = verdict(await ask().catch(() => null), commit, began);
     if (go) return go;
     if (fail) throw new Error(fail);
-    if (wait) clear = now();
-    // Nobody can use the site then, and new pages may be what is missing.
-    else if (now() - clear >= UNCLEAR_MS) return `${unclear}. The pages do not wait for that.`;
+    if (wait) behind = true;
+    // Nobody can use the site then, and new pages may be what is missing. But a server that was there a moment ago without
+    // this version comes back without it.
+    else if (!behind && now() - began >= UNCLEAR_MS) return `${unclear}. The pages do not wait for that.`;
     const reason = wait ?? unclear;
     if (now() - began >= LIMIT_MS) throw new Error(`${reason}. This build does not wait any longer. Start it again when the server has it: bedo-live status`);
     if (reason !== said) say(`${reason}. Waiting.`);
