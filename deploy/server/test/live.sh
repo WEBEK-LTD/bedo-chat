@@ -438,8 +438,9 @@ part_live_eight() {
   check 'people were told to wait, and nothing else' is "$(of move others)" ''
   check "all $(of move taken) messages are here, each once" same_messages move own
   check 'the old database has everything' equal
-  docker restart -t 30 "$SERVER" > /dev/null
-  check 'after a restart of the server the site is there by itself' until_true 1200 says '"status":"ok"' the_site /api/health/ready
+  # Not `docker restart`: a container of release 8 that ends in good order finds its disk read-only when it starts again.
+  cut_off power
+  check 'after the power was gone the site is there by itself' until_true 1200 says '"status":"ok"' the_site /api/health/ready
   ask_and_answer back yes bedo-live back
   check 'the site goes back' ended back 0
   check 'with everything' same_messages move old
