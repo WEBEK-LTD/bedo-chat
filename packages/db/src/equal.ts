@@ -24,6 +24,8 @@ export interface Equality {
   changes: TableChange[];
   /** The moment from which everything is: what was written later may be missing. */
   asOf: Date;
+  /** How long the slower one of the two worked to look at everything it has, by its own clock: the way to it is not in it. */
+  milliseconds: number;
 }
 
 /** The two databases are not made in the same way, so the rows of one do not fit into the other. */
@@ -206,8 +208,15 @@ async function sameCounters(from: pg.ClientBase, to: pg.ClientBase): Promise<voi
  * `to` has to be closed; `from` may be the database that the site works with.
  */
 export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase): Promise<Equality> {
-  const all = 'select t.target::text as name, coalesce(s.amount, 0)::float8 as amount, s.sum from bedo_move.tables() t left join lateral bedo_move.sums(t.target, 1) s on true';
   type Sum = { name: string; amount: number; sum: string | null };
+  // Both questions travel in one message, so the second one costs no time of its own.
+  const look = async (client: pg.ClientBase) => {
+    const [{ rows: tables }, { rows: time }] = (await client.query(
+      `select t.target::text as name, coalesce(s.amount, 0)::float8 as amount, s.sum from bedo_move.tables() t left join lateral bedo_move.sums(t.target, 1) s on true;
+       select (extract(epoch from clock_timestamp() - statement_timestamp()) * 1000)::float8 as took`,
+    )) as unknown as [pg.QueryResult<Sum>, pg.QueryResult<{ took: number }>];
+    return { tables, took: time[0]!.took };
+  };
   try {
     await Promise.all([from.query(MOVE_SESSION), to.query(MOVE_SESSION)]);
     await Promise.all([from.query('begin transaction isolation level repeatable read, read only'), to.query('begin transaction isolation level read committed, read write')]);
@@ -216,9 +225,9 @@ export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase): Promise
     const { at } = (await from.query<{ at: Date }>('select statement_timestamp() as at')).rows[0]!;
     await sameStructure(from, to);
 
-    const [wanted, there] = await Promise.all([from.query<Sum>(all), to.query<Sum>(all)]);
-    const now = new Map(there.rows.map((table) => [table.name, table]));
-    const different = wanted.rows.filter(({ name, sum }) => now.get(name)!.sum !== sum);
+    const [wanted, there] = await Promise.all([look(from), look(to)]);
+    const now = new Map(there.tables.map((table) => [table.name, table]));
+    const different = wanted.tables.filter(({ name, sum }) => now.get(name)!.sum !== sum);
     const changes = await replace(from, to, await differentRows(from, to, different.map(({ name, amount }) => ({ name, amount, there: now.get(name)!.amount }))));
     await sameCounters(from, to);
 
@@ -230,7 +239,13 @@ export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase): Promise
     await to.query('select bedo_move.equal_as_of($1)', [at]);
     await to.query('commit');
     await from.query('commit').catch(() => undefined); // it only read
-    return { tables: wanted.rows.length, rows: wanted.rows.reduce((sum, { amount }) => sum + amount, 0), changes, asOf: at };
+    return {
+      tables: wanted.tables.length,
+      rows: wanted.tables.reduce((sum, { amount }) => sum + amount, 0),
+      changes,
+      asOf: at,
+      milliseconds: Math.ceil(Math.max(wanted.took, there.took)),
+    };
   } catch (error) {
     await Promise.allSettled([from.query('rollback'), to.query('rollback')]);
     throw error;

@@ -8,7 +8,7 @@ import path from 'node:path';
 export interface KeeperReport {
   /** Which database the site works with. */
   open: 'server' | 'old' | null;
-  /** Up to when the other one has everything, how many rows that are, and how long it took to see to that. */
+  /** Up to when the other one has everything, how many rows that are, and how long the databases worked to look at them. */
   asOf: string | null;
   rows: number | null;
   milliseconds: number | null;

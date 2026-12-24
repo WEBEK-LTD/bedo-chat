@@ -56,6 +56,24 @@ describe.runIf(enabled)('two databases of the site are made equal (real Postgres
     await same();
   });
 
+  it('says how long the databases worked, without the way to them', async () => {
+    const [old, own] = [pair.old.site(), pair.own.site()];
+    const [from, to] = [await old.connection(), await own.connection()];
+    const query = from.query.bind(from);
+    from.query = (async (...given: Parameters<typeof query>) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return query(...given);
+    }) as typeof from.query;
+    try {
+      const { milliseconds } = await makeEqual(from, to);
+      expect(milliseconds).toBeGreaterThan(0);
+      expect(milliseconds).toBeLessThan(400);
+    } finally {
+      await old.disconnect();
+      await own.disconnect();
+    }
+  });
+
   describe('after the site has worked', () => {
     beforeEach(async () => {
       await equal();

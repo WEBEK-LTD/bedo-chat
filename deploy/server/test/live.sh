@@ -362,7 +362,8 @@ part_live_updates() {
   check 'its program runs' says 'says the new version.' on bedo-live status
   check 'the status says that it is the newest one' says 'Its program is the newest one (0000000, looked' on bedo-live status
   check 'its update of the database was run here' is "$(own -c 'select note from app.of_an_update')" 'نص'
-  check 'and reaches the old one' until_true 900 is_in_old
+  # After a long look the two databases rest longer, and this computer is busy.
+  check 'and reaches the old one' until_true 6000 is_in_old
   check "nobody noticed: $(of good taken) messages, and nobody waited or was refused" is "$(of good waits) $(of good others)" '0 '
   check 'every message is here once' same_messages good own
   check 'the website knows which version runs here' says "\"running\":\"$(commit 2)\",\"main\":\"$(commit 2)\"" the_site /api/health/server

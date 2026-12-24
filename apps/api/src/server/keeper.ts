@@ -55,7 +55,7 @@ export interface KeeperOptions {
   restMs?: number;
   /**
    * To see what is new both databases read everything they have. The more that is, the longer they rest: after a second
-   * of work for so many.
+   * of work for so many. (The long way to the old one is no work. With it, a look every minute would be one every two.)
    */
   restTimes?: number;
 }
@@ -299,9 +299,7 @@ export class Keeper {
     const where = this.nameOf(open);
     try {
       if (other === this.options.own) await this.keepWhatOnlyThisServerHas();
-      const began = Date.now();
-      const { rows, asOf } = await this.equalize(open, other);
-      const milliseconds = Date.now() - began;
+      const { rows, asOf, milliseconds } = await this.equalize(open, other);
       // Of the photos and files only the site's pages want to know, once it works here. Without an answer the last one stays.
       const stored = where === 'server' ? await this.options.old.storedFiles().catch(() => null) : null;
       this.report({ open: where, asOf: asOf.toISOString(), rows, milliseconds, problem: null, ...(stored && { files: stored.files, fileBytes: stored.bytes }) });
