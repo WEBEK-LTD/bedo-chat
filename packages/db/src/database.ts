@@ -973,6 +973,8 @@ export interface CreateDbOptions {
   onPoolError?: (error: Error) => void;
   /** A query found the database closed (isDatabaseClosed). Called where the query was asked, before it fails. */
   onClosed?: () => void;
+  /** Whether a query or transaction got a connection. Called where it was asked. */
+  onConnect?: (had: boolean) => void;
 }
 
 export interface DbHandle {
@@ -1063,6 +1065,7 @@ export function createDb(options: CreateDbOptions): DbHandle {
     waitMs: 10_000,
     retryMs: 5_000,
     onExtra: options.onExtraConnection,
+    onConnect: options.onConnect,
   });
   const db = new Kysely<Database>({
     dialect: new PostgresDialect({ pool: connections }),

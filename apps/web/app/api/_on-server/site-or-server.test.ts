@@ -1,13 +1,18 @@
 import type { ApiRequestOptions } from '@bedo/api/serverless';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { HANDED_BACK_HEADER } from '../../../front.mjs';
+import { HANDED_BACK_HEADER, SERVER_PATH } from '../../../front.mjs';
 
 /** The site's own API: answers as long as its database is open, and otherwise hands on, as apps/api does. */
 let siteOpen = true;
+/** Nobody confirmed the move in time. */
+let abandoned = false;
 const site = vi.fn(async (request: Request, options: ApiRequestOptions = {}) => {
   const body = await request.text();
   if (siteOpen) return new Response(`the site ${body}`);
-  return options.moved ? options.moved(new Request(request.url, { method: request.method, headers: request.headers, body: body || undefined })) : new Response('closed', { status: 503 });
+  const there = await options.moved?.(new Request(request.url, { method: request.method, headers: request.headers, body: body || undefined }));
+  if (there) return there;
+  siteOpen = there === null && abandoned;
+  return siteOpen ? new Response(`the site, opened again ${body}`) : new Response('closed', { status: 503 });
 });
 vi.mock('@bedo/api/serverless', () => ({ handleApiRequest: (request: Request, options: ApiRequestOptions) => site(request, options) }));
 
@@ -25,6 +30,7 @@ describe('the site or the server (D-76)', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
+    site.mockClear();
     vi.stubGlobal('fetch', asked);
     vi.stubEnv('BEDO_API_ORIGIN', 'https://api.bedochat.test');
     vi.stubEnv('ACCESS_TOKEN_SECRET', 'a secret that only the two sides have');
@@ -32,6 +38,7 @@ describe('the site or the server (D-76)', () => {
     vi.resetModules(); // a new instance of the site
     ({ answerHereOrThere } = await import('./site-or-server'));
     siteOpen = true;
+    abandoned = false;
     server = 'closed';
   });
 
@@ -86,6 +93,56 @@ describe('the site or the server (D-76)', () => {
     server = 'closed';
     siteOpen = true;
     expect(await ask()).toEqual(['the site مرحبا', 1, 1]);
+    expect(await ask()).toEqual(['the site مرحبا', 1, 0]);
+  });
+
+  it('is the site again when the server is lost in the middle of a move, once the time for it is over', async () => {
+    siteOpen = false;
+    server = 'moving';
+    expect(await ask()).toEqual(['the server مرحبا', 1, 1]);
+    for (const lost of ['away', 'closed'] as const) {
+      server = lost;
+      expect(await ask()).toEqual(['closed', 1, 1]);
+      abandoned = true;
+      expect(await ask()).toEqual(['the site, opened again مرحبا', 1, 1]);
+      expect(await ask()).toEqual(['the site مرحبا', 1, 0]);
+      [siteOpen, abandoned] = [false, false];
+    }
+    // Also when the edge, or the request before, has asked the server already.
+    abandoned = true;
+    expect(await ask({ [HANDED_BACK_HEADER]: 'away' })).toEqual(['the site, opened again مرحبا', 1, 0]);
+    siteOpen = false;
+    server = 'open';
+    await ask();
+    server = 'away';
+    expect(await ask()).toEqual(['the site, opened again مرحبا', 1, 1]);
+  });
+
+  it('says which of the two answers, and changes nothing by that', async () => {
+    const who = async () => {
+      site.mockClear();
+      asked.mockClear();
+      const response = await answerHereOrThere(new Request(`https://bedochat.test${SERVER_PATH}`, { headers: { host: 'bedochat.test', cookie: 'a=b', authorization: 'Bearer x' } }), { after });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const [url, init] = asked.mock.calls[0]!;
+      expect(url).toBe('https://api.bedochat.test/api/health/live');
+      expect(Object.keys(Object.fromEntries(init.headers as Headers)).sort()).toEqual(['x-bedo-front', 'x-bedo-site']);
+      expect([site.mock.calls.length, asked.mock.calls.length]).toEqual([1, 1]);
+      return (await response.json()) as unknown;
+    };
+    abandoned = true;
+    for (const state of ['closed', 'moving', 'open', 'away'] as const) {
+      server = state;
+      siteOpen = true;
+      expect(await who()).toEqual({ site: 'open', server: state, milliseconds: expect.any(Number) });
+      siteOpen = false;
+      expect(await who()).toEqual({ site: 'closed', server: state, milliseconds: expect.any(Number) });
+      expect(siteOpen).toBe(false);
+    }
+    site.mockResolvedValueOnce(new Response('no database', { status: 503 }));
+    expect(await (await answerHereOrThere(new Request(`https://bedochat.test${SERVER_PATH}`), { after })).json()).toMatchObject({ site: 'away' });
+    // The next one is asked as if nothing had been.
+    siteOpen = true;
     expect(await ask()).toEqual(['the site مرحبا', 1, 0]);
   });
 

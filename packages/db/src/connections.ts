@@ -52,6 +52,8 @@ export interface ConnectionLimits {
   retryMs: number;
   /** A connection beyond the usual number is about to be used. */
   onExtra?: (inUse: number) => void;
+  /** Whether a connection could be had, told where it was asked for. */
+  onConnect?: (had: boolean) => void;
 }
 
 interface Waiter {
@@ -104,6 +106,17 @@ export class LimitedPool {
   }
 
   async connect(): Promise<pg.PoolClient> {
+    try {
+      const client = await this.take();
+      this.limits.onConnect?.(true);
+      return client;
+    } catch (error) {
+      this.limits.onConnect?.(false);
+      throw error;
+    }
+  }
+
+  private async take(): Promise<pg.PoolClient> {
     await this.enter();
     let client: pg.PoolClient;
     this.opening += 1;

@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { type DeferredTask, type RequestScope, requestScope } from './request-scope.js';
+import { type DatabaseFound, type DeferredTask, type RequestScope, requestScope } from './request-scope.js';
 
 /**
  * Work that must not hold up the response (D-36): sending a one-time code through Waabek, Web Push
@@ -33,15 +33,15 @@ export class DeferredTasks {
   /**
    * Runs `handler` collecting the tasks it defers. Returns its result and, when work was deferred, a function
    * that runs that work; the caller starts it once the response is on its way (Next.js after(), which Netlify
-   * keeps alive with waitUntil). Tasks that defer further tasks are handled in the same run. `databaseClosed`: a query
-   * of the request found the database closed (D-76).
+   * keeps alive with waitUntil). Tasks that defer further tasks are handled in the same run. `database`: what the
+   * request found there (D-76).
    */
-  async runRequest<T>(handler: () => Promise<T>): Promise<{ result: T; background: (() => Promise<void>) | null; databaseClosed: boolean }> {
-    const scope: RequestScope = { tasks: [], databaseClosed: false };
+  async runRequest<T>(handler: () => Promise<T>): Promise<{ result: T; background: (() => Promise<void>) | null; database: DatabaseFound }> {
+    const scope: RequestScope = { tasks: [], database: 'not asked' };
     const result = await requestScope.run(scope, handler);
-    const { databaseClosed } = scope;
+    const { database } = scope;
     if (scope.tasks.length === 0) {
-      return { result, background: null, databaseClosed };
+      return { result, background: null, database };
     }
     let started: Promise<void> | null = null;
     const background = () => {
@@ -54,7 +54,7 @@ export class DeferredTasks {
       this.track(started);
       return started;
     };
-    return { result, background, databaseClosed };
+    return { result, background, database };
   }
 
   private async execute(task: DeferredTask): Promise<void> {

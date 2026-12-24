@@ -1,36 +1,65 @@
 import { type ApiRequestOptions, handleApiRequest } from '@bedo/api/serverless';
-import { again, bodyOf, HANDED_BACK_HEADER, passOn, tooLarge } from '../../../front.mjs';
+import { again, bodyOf, HANDED_BACK_HEADER, passOn, SERVER_PATH, tooLarge } from '../../../front.mjs';
 
 /** After an answer of the open server, requests go straight to it for this long. */
 const SERVER_MS = 60_000;
 
 let serverUntil = 0;
 
+/** The server was asked already, or cannot be. */
+const nobody = () => Promise.resolve(null);
+
 /**
  * D-76: the site's /api route in a build that knows the owner's server (BEDO_API_ORIGIN). The site's own API answers, as
  * without a server, as long as its database lets it. A request that finds the database closed, because the site moves or
  * has moved, was not carried out, and goes to the server; and as long as that is the open one, the next requests go there
- * at once. On the way back the server says that it is closed, and the site's own API answers again.
+ * at once. On the way back the server says that it is closed, and the site's own API answers again. It also does so when
+ * the server is lost in the middle of a move: then its database is opened again after a time (apps/api/src/serverless.ts).
  */
 export async function answerHereOrThere(request: Request, options: ApiRequestOptions): Promise<Response> {
+  const way = {
+    origin: process.env.BEDO_API_ORIGIN!, // written into the build (next.config.ts)
+    secret: process.env.ACCESS_TOKEN_SECRET,
+  };
+  if (new URL(request.url).pathname === SERVER_PATH) return whoAnswers(request, way);
+
+  /** The server's answer when it takes the request, and what it says about itself. */
   const toServer = async (asked: Request) => {
     const body = await bodyOf(asked);
-    if (body === null) return { state: 'open' as const, response: tooLarge(), body: undefined };
-    const told = await passOn(asked, body, {
-      origin: process.env.BEDO_API_ORIGIN!, // written into the build (next.config.ts)
-      secret: process.env.ACCESS_TOKEN_SECRET,
-      address: asked.headers.get('x-nf-client-connection-ip'),
-    });
-    serverUntil = told.state === 'open' ? Date.now() + SERVER_MS : 0;
-    return { ...told, body };
+    if (body === null) return { response: tooLarge(), body: undefined };
+    const { state, response } = await passOn(asked, body, { ...way, address: asked.headers.get('x-nf-client-connection-ip') });
+    serverUntil = state === 'open' ? Date.now() + SERVER_MS : 0;
+    return { response: state === 'open' || state === 'moving' ? response : null, body };
   };
 
   // The edge has asked the server already. Its answer may be lost, and nothing is sent there twice.
-  if (request.headers.has(HANDED_BACK_HEADER)) return handleApiRequest(request, options);
+  if (request.headers.has(HANDED_BACK_HEADER)) return handleApiRequest(request, { ...options, moved: nobody });
   if (Date.now() < serverUntil) {
-    const { state, response, body } = await toServer(request);
-    if (state === 'open' || state === 'moving') return response;
-    return handleApiRequest(again(request, body), options);
+    const { response, body } = await toServer(request);
+    return response ?? handleApiRequest(again(request, body), { ...options, moved: nobody });
   }
   return handleApiRequest(request, { ...options, moved: async (same) => (await toServer(same)).response });
+}
+
+/**
+ * What the server asks before it moves the site and after it, because only the site can try the way from here to there:
+ * whether the site's own database is open for it, and what the server says about itself.
+ */
+async function whoAnswers(request: Request, way: { origin: string; secret: string | undefined }): Promise<Response> {
+  const began = Date.now();
+  const host = request.headers.get('host');
+  const question = (path: string) => new Request(new URL(path, request.url), { headers: host ? { host } : undefined });
+  let closed = false;
+  const [own, there] = await Promise.all([
+    handleApiRequest(question('/api/health/ready'), {
+      moved: () => {
+        closed = true;
+        return Promise.resolve(new Response(null, { status: 503 }));
+      },
+    }),
+    passOn(question('/api/health/live'), undefined, { ...way, address: null }),
+  ]);
+  await Promise.all([own.body?.cancel(), there.response.body?.cancel()]);
+  const site = closed ? 'closed' : own.status === 200 ? 'open' : 'away';
+  return Response.json({ site, server: there.state, milliseconds: Date.now() - began }, { headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 }

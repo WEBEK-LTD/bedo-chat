@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { again, apiOrigin, atEdge, bodyOf, HANDED_BACK_HEADER, passOn, tooLarge } from '../apps/web/front.mjs';
+import { again, apiOrigin, atEdge, bodyOf, HANDED_BACK_HEADER, passOn, SERVER_PATH, tooLarge } from '../apps/web/front.mjs';
 import { edgeFunction, placeFront, PLACES, wanted } from './api-front.mjs';
 /* global ReadableStream, Request, Response */
 
@@ -281,6 +281,10 @@ test('at the edge the server answers, and what it does not take goes back to the
   assert.equal(handedBack[0].said, 'away');
   word('open', 200);
   assert.equal(await (await edge('/api/v1/me')).text(), 'the server, open');
+
+  // How the server is, is said by the site itself.
+  assert.equal(await edge(SERVER_PATH), undefined);
+  assert.deepEqual([seen.length, handedBack.length], [0, 0]);
 
   const large = await edge('/api/v1/chats', { method: 'POST', body: 'x'.repeat(1024 * 1024 + 1) });
   assert.equal(large.status, 413);

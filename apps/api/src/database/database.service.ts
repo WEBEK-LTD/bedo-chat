@@ -1,9 +1,9 @@
 import { Inject, Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
 import type { ApiEnv } from '@bedo/config';
 import { createDb, type Database, type DbHandle } from '@bedo/db/runtime';
-import type { Kysely } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 import { API_ENV } from '../config/tokens.js';
-import { markDatabaseClosed } from '../runtime/request-scope.js';
+import { markDatabaseClosed, markDatabaseConnection } from '../runtime/request-scope.js';
 import { RunningRequests } from './running-requests.js';
 
 @Injectable()
@@ -26,6 +26,7 @@ export class DatabaseService implements OnApplicationShutdown {
       // A dropped idle connection must never crash the process; the pool replaces it.
       onPoolError: (error) => this.logger.warn(`Idle database connection failed: ${error.message}`),
       onClosed: markDatabaseClosed,
+      onConnect: markDatabaseConnection,
     });
     this.db = this.handle.db;
   }
@@ -36,6 +37,21 @@ export class DatabaseService implements OnApplicationShutdown {
    */
   async ping(timeoutMs: number): Promise<void> {
     await this.handle.ping(timeoutMs);
+  }
+
+  /**
+   * D-76: for a database that is closed while nobody else answers. The server closes it for a time only, and has to
+   * confirm the move before that is over; if it did not, because it was lost on the way, the database is opened again
+   * here. Says whether it is open.
+   */
+  async openIfAbandoned(): Promise<boolean> {
+    try {
+      const { rows } = await sql<{ open: boolean }>`select bedo_move.open_if_abandoned() as open`.execute(this.db);
+      return rows[0]?.open === true;
+    } catch (error) {
+      this.logger.warn(`The database is closed, and could not be asked whether the move was given up: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
   }
 
   /**

@@ -21,6 +21,8 @@ const FRONT_PURPOSE = 'bedo website front v1';
 const PROGRAM_HEADER = 'x-bedo-program';
 /** On a request that the edge hands back to the site: the server was asked already. */
 export const HANDED_BACK_HEADER = 'x-bedo-handed-back';
+/** Here the site says which of the two answers: its own API, or the server, as it finds it from where it is. */
+export const SERVER_PATH = '/api/health/server';
 /** The API takes no more than this, and does not have to be sent more (apps/api/src/app.ts). */
 const BODY_LIMIT_BYTES = 1024 * 1024;
 /** Netlify waits 40 seconds for an edge function's answer. */
@@ -183,7 +185,7 @@ let closedUntil = 0;
  * @returns {Promise<Response | undefined>} Without an answer Netlify goes on to the site's own /api route.
  */
 export async function atEdge(request, context, options) {
-  if (Date.now() < closedUntil) return undefined;
+  if (Date.now() < closedUntil || new URL(request.url).pathname === SERVER_PATH) return undefined;
   const body = await bodyOf(request);
   if (body === null) return tooLarge();
   const { state, response } = await passOn(request, body, { ...options, address: context.ip });

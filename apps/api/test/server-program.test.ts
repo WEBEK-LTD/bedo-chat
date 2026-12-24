@@ -293,10 +293,18 @@ describe('the server that the site works with, or not (D-76)', () => {
     try {
       const state = stateIn(file);
       expect(state()).toBe('closed');
-      for (const [text, word] of [['open\n', 'open'], ['moving\n', 'moving'], ['closed\n', 'closed'], ['open', 'open'], ['', 'closed'], ['opened\n', 'closed'], ['open closed\n', 'closed']] as const) {
+      const second = Math.floor(Date.now() / 1000);
+      for (const [text, word] of [['open\n', 'open'], ['closed\n', 'closed'], ['open', 'open'], ['', 'closed'], ['opened\n', 'closed'], ['open closed\n', 'closed'], [`moving ${second + 60}\n`, 'moving'], ['moving\n', 'closed'], ['moving soon\n', 'closed']] as const) {
         writeFileSync(file, text);
         expect(state(), text).toBe(word);
       }
+      // A move that nobody brings to its end is over at some point.
+      writeFileSync(file, `moving ${second + 60}\n`);
+      vi.setSystemTime((second + 60) * 1000 - 1);
+      expect(state()).toBe('moving');
+      vi.setSystemTime((second + 60) * 1000);
+      expect(state()).toBe('closed');
+      vi.useRealTimers();
       writeFileSync(file, 'open\n');
       rmSync(file);
       expect(state()).toBe('closed');

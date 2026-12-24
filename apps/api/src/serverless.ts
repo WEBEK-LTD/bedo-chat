@@ -39,10 +39,11 @@ export interface ApiRequestOptions {
    */
   after?: (work: () => Promise<void>) => void;
   /**
-   * D-76: answers a request that found this API's database closed, because the site moves or has moved to another one.
-   * Without it such a request is answered with "temporarily unavailable".
+   * D-76: answers a request that found this API's database closed, because the site moves or has moved to another one,
+   * or that did not reach it at all. null: nobody there takes it. If the move was given up, this API opens its database
+   * again then, and answers itself. Without this such a request is answered with "temporarily unavailable".
    */
-  moved?: (request: Request) => Promise<Response>;
+  moved?: (request: Request) => Promise<Response | null>;
 }
 
 export interface ApiHandler {
@@ -198,10 +199,8 @@ async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, o
     }
   };
   api.active += 1;
-  let background: (() => Promise<void>) | null = null;
-  let response: Response;
-  try {
-    const answered = await api.deferred.runRequest(async () => {
+  const answerHere = () =>
+    api.deferred.runRequest(async () => {
       api.maintenance.poke();
       // Phase 6: scheduled messages that are due go out after this response (between the scheduled function's runs).
       api.scheduled.poke();
@@ -213,11 +212,17 @@ async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, o
         remoteAddress: clientIp(request),
       });
     });
-    if (answered.databaseClosed && options.moved) {
+  let background: (() => Promise<void>) | null = null;
+  let response: Response | null = null;
+  try {
+    let answered = await answerHere();
+    if ((answered.database === 'closed' || answered.database === 'unreachable') && options.moved) {
       // Nothing of it was done here, and what it left for later would only fail. (One that had done a part when the
       // database was closed is not done a second time: the other API answers "busy" as long as the site moves.)
       response = await options.moved(new Request(request.url, { method, headers: request.headers, body: payload && new Uint8Array(payload) }));
-    } else {
+      if (!response && answered.database === 'closed' && (await api.database.openIfAbandoned())) answered = await answerHere();
+    }
+    if (!response) {
       background = answered.background;
       response = webResponse(method, answered.result);
     }

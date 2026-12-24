@@ -629,7 +629,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     NODE_EXTRA_CA_CERTS: certificate.certPath,
   };
   const stateFile = path.join(mkdtempSync(path.join(tmpdir(), 'bedo-e2e-state-')), 'state');
-  const state = (word: ServerState) => writeFileSync(stateFile, `${word}\n`);
+  const state = (word: ServerState) => writeFileSync(stateFile, word === 'moving' ? `moving ${Math.floor(Date.now() / 1000) + 600}\n` : `${word}\n`);
   state(moved ? 'open' : 'closed');
   const processes = [
     // The one site's server: Next.js (production build) with the API in its /api route. Its environment is

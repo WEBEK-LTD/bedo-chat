@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import type pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -162,6 +163,23 @@ describe('the connections of one server instance (D-67)', () => {
     await expect(done(query())).rejects.toThrow('password authentication failed');
     expect(fake.attempts).toBe(1);
     await done(query());
+  });
+
+  it('says where a connection is asked for whether there was one (D-76)', async () => {
+    const who = new AsyncLocalStorage<string>();
+    const told: string[] = [];
+    const { fake, query } = limited({ retryMs: 150, waitMs: 200, onConnect: (had) => told.push(`${who.getStore()}: ${had}`) });
+    const asked = (name: string, ms?: number) => who.run(name, () => query(ms));
+    fake.refusals = [EMAXCONN()];
+    await done(Promise.all([asked('first'), asked('second')]));
+    expect(told.splice(0)).toEqual(['first: true', 'second: true']);
+    fake.idle.splice(0);
+    fake.refusals = Array.from({ length: 50 }, EMAXCONN);
+    await done(Promise.allSettled([asked('opens'), asked('waits')]));
+    expect(told.splice(0).sort()).toEqual(['opens: false', 'waits: false']);
+    fake.refusals = [];
+    await done(Promise.allSettled([asked('holds', 500), asked('holds', 500), asked('holds', 500), asked('too late')]));
+    expect(told).toEqual(['holds: true', 'holds: true', 'holds: true', 'too late: false']);
   });
 
   it('fails a query that waits too long for a connection in use', async () => {

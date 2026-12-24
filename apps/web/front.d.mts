@@ -2,6 +2,7 @@ export type ServerState = 'open' | 'moving' | 'closed' | 'away';
 type Body = Uint8Array<ArrayBuffer> | undefined;
 
 export const HANDED_BACK_HEADER: string;
+export const SERVER_PATH: string;
 export function tooLarge(): Response;
 export function bodyOf(request: Request): Promise<Body | null>;
 export function passOn(
