@@ -5,12 +5,14 @@ import http from 'node:http';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { defaultMigrationsDir, runMigrations } from '@bedo/db';
 import { encryptWaabekApiKey } from '@bedo/server-crypto';
 import pg from 'pg';
 import { type Browser, chromium } from 'playwright-core';
 import { WebSocket, WebSocketServer } from 'ws';
+import { passOn } from '../../../apps/web/front.mjs';
 import { headersFor, readSiteRules, resolveStatic } from '../../../scripts/netlify-site-rules.mjs';
 
 /**
@@ -25,10 +27,21 @@ import { headersFor, readSiteRules, resolveStatic } from '../../../scripts/netli
  * (codes are read from what "WhatsApp" received) and Supabase Realtime (the HTTP broadcast endpoint the API calls
  * and the Phoenix WebSocket the browser's @supabase/realtime-js connects to). The web app must be built with
  * NEXT_PUBLIC_STORAGE_ORIGIN=https://localhost:3400 (`pnpm e2e` does this) so its CSP allows the realtime socket.
+ *
+ * D-74: the same tests with the API as a program of its own, as on the owner's server. The web app is then built with
+ * BEDO_API_ORIGIN=http://127.0.0.1:3300 too, and E2E_API says what passes /api on to the program: `edge`, the front at
+ * Netlify's edge, or `route`, the site's own /api route, which does it when Netlify goes past the edge.
  */
 export const SITE_PORT = 3100;
 /** `next start` for the built web app, behind the Netlify site's rules. */
 const NEXT_PORT = 3202;
+/** The API's program (D-74), when it is not in the site. */
+const PROGRAM_PORT = 3300;
+const API_IN: 'site' | 'edge' | 'route' = (() => {
+  const given = process.env.E2E_API || 'site';
+  if (given !== 'site' && given !== 'edge' && given !== 'route') throw new Error(`E2E_API is site, edge or route (got "${given}")`);
+  return given;
+})();
 /** Stand-in for Waabek and Supabase Realtime (HTTPS, a certificate made for this run). */
 export const SERVICES_PORT = 3400;
 export const SITE_URL = `http://localhost:${SITE_PORT}`;
@@ -386,13 +399,30 @@ const CONTENT_TYPES: Record<string, string> = {
  * the Admin Dashboard export under admin/) is what Netlify publishes as static files: a GET or HEAD that
  * Netlify's static file matching resolves to one of those files is answered with that file and the site's
  * [[headers]] for the path (apps/web/netlify.toml). Everything else goes to the Next.js server (`next start`),
- * as on Netlify, where the server function (path /*, preferStatic) comes before redirect rules.
+ * as on Netlify, where the server function (path /*, preferStatic) comes before redirect rules. With `edge` (D-74),
+ * /api is answered before all of that by the front, as Netlify runs it.
  */
-export function startNetlifySite(port: number, nextOrigin: string): Promise<http.Server> {
+export function startNetlifySite(port: number, nextOrigin: string, edge: { secret: string } | null = null): Promise<http.Server> {
   const rules = readSiteRules();
   const publicDir = path.join(repoRoot, 'apps/web/public');
+  const atEdge = async (request: http.IncomingMessage, response: http.ServerResponse, secret: string) => {
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(request.headers)) if (value !== undefined) headers.set(name, String(value));
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+    const answer = await passOn(
+      new Request(`${SITE_URL}${request.url}`, { method: request.method, headers, ...(hasBody ? { body: Readable.toWeb(request) as ReadableStream, duplex: 'half' as const } : {}) }),
+      { origin: `http://127.0.0.1:${PROGRAM_PORT}`, secret, address: request.socket.remoteAddress ?? null },
+    );
+    const cookies = answer.headers.getSetCookie();
+    response.writeHead(answer.status, { ...Object.fromEntries([...answer.headers].filter(([name]) => name !== 'set-cookie')), ...(cookies.length > 0 ? { 'set-cookie': cookies } : {}) });
+    response.end(Buffer.from(await answer.arrayBuffer()));
+  };
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://site.local');
+    if (edge && (url.pathname === '/api' || url.pathname.startsWith('/api/'))) {
+      atEdge(request, response, edge.secret).catch(() => response.destroy());
+      return;
+    }
     const file = request.method === 'GET' || request.method === 'HEAD' ? resolveStatic(publicDir, url.pathname) : null;
     if (file) {
       response.writeHead(200, {
@@ -517,30 +547,37 @@ export async function startStack(options: { waabekKey?: boolean } = {}): Promise
 
   const accessTokenSecret = randomBytes(32).toString('base64');
   const serverOutput: Buffer[] = [];
+  const apiEnvironment = {
+    // Request logs are kept so tests can check that no password or token ever reaches them (D-34).
+    LOG_LEVEL: 'info',
+    DATABASE_URL: runtime.toString(),
+    ACCESS_TOKEN_SECRET: accessTokenSecret,
+    OTP_HMAC_SECRET: randomBytes(32).toString('base64'),
+    ADMIN_TOTP_KEY: totpKey.toString('base64'),
+    SETTINGS_ENCRYPTION_KEY: settingsKey.toString('base64'),
+    WAABEK_API_URL: `${SERVICES_URL}/waabek/send`,
+    SUPABASE_URL: SERVICES_URL,
+    SUPABASE_SERVICE_ROLE_KEY: serviceKey,
+    SUPABASE_ANON_KEY: anonKey,
+    SUPABASE_JWT_SECRET: jwtSecret,
+    GIPHY_API_URL: `${SERVICES_URL}/giphy/v1`,
+    // Trusts this run's stand-in certificate, as the server trusts waabek.com and supabase.co in production.
+    NODE_EXTRA_CA_CERTS: certificate.certPath,
+  };
   const processes = [
     // The one site's server: Next.js (production build) with the API in its /api route. Its environment is
     // exactly what the Netlify site gets (D-36), with the two outside services pointed at the local stand-in.
     start('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(NEXT_PORT), '-H', '127.0.0.1'], path.join(repoRoot, 'apps/web'), {
       NODE_ENV: 'production',
-      // Request logs are kept so tests can check that no password or token ever reaches them (D-34).
-      LOG_LEVEL: 'info',
-      DATABASE_URL: runtime.toString(),
-      ACCESS_TOKEN_SECRET: accessTokenSecret,
-      OTP_HMAC_SECRET: randomBytes(32).toString('base64'),
-      ADMIN_TOTP_KEY: totpKey.toString('base64'),
-      SETTINGS_ENCRYPTION_KEY: settingsKey.toString('base64'),
-      WAABEK_API_URL: `${SERVICES_URL}/waabek/send`,
-      SUPABASE_URL: SERVICES_URL,
-      SUPABASE_SERVICE_ROLE_KEY: serviceKey,
-      SUPABASE_ANON_KEY: anonKey,
-      SUPABASE_JWT_SECRET: jwtSecret,
-      GIPHY_API_URL: `${SERVICES_URL}/giphy/v1`,
-      // Trusts this run's stand-in certificate, as the server trusts waabek.com and supabase.co in production.
-      NODE_EXTRA_CA_CERTS: certificate.certPath,
+      // D-74: with the API on a server of its own, the site knows only the secret of the proof.
+      ...(API_IN === 'site' ? apiEnvironment : { ACCESS_TOKEN_SECRET: accessTokenSecret }),
     }, serverOutput),
   ];
+  if (API_IN !== 'site') {
+    processes.push(start('node', ['dist/server/main.js'], path.join(repoRoot, 'apps/api'), { NODE_ENV: 'production', BEDO_LISTEN: String(PROGRAM_PORT), ...apiEnvironment }, serverOutput));
+  }
 
-  const site = await startNetlifySite(SITE_PORT, `http://127.0.0.1:${NEXT_PORT}`);
+  const site = await startNetlifySite(SITE_PORT, `http://127.0.0.1:${NEXT_PORT}`, API_IN === 'edge' ? { secret: accessTokenSecret } : null);
   const stop = async () => {
     site.closeAllConnections();
     await new Promise((resolve) => site.close(resolve));

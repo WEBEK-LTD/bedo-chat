@@ -20,10 +20,12 @@ import { type ApiHandler, CLIENT_IP_HEADER, errorResponse } from '../serverless.
 export const FRONT_HEADER = 'x-bedo-front';
 /** The address from which the visitor reached the front. */
 export const FRONT_ADDRESS_HEADER = 'x-bedo-address';
-/** The site the browser is on, such as bedochat.com: on the way here the Host header names this program instead. */
-export const FRONT_HOST_HEADER = 'x-bedo-host';
+/** The site the browser is on, such as https://bedochat.com: on the way here the Host header names this program instead. */
+export const FRONT_SITE_HEADER = 'x-bedo-site';
 /** What Cloudflare told the front about the visitor (D-69); on the way here the header of that name is about the front. */
 export const FRONT_CLOUDFLARE_HEADER = 'x-bedo-cloudflare-visitor';
+/** On every answer to the front, which so can tell it from an answer of something on the way (D-74). */
+export const PROGRAM_HEADER = 'x-bedo-program';
 
 const FRONT_PURPOSE = 'bedo website front v1';
 
@@ -33,7 +35,7 @@ export function frontProof(accessTokenSecret: string): string {
 }
 
 /** Headers in which something on the way here names an address, a host or a scheme. */
-const ROUTE_HEADERS = /^(?:x-bedo-(?:front|address|host|cloudflare-visitor)|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*)$/;
+const ROUTE_HEADERS = /^(?:x-bedo-(?:front|address|site|cloudflare-visitor)|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*)$/;
 
 /** Tunnels keep a connection that nobody uses for 90 seconds; this side must not be the one that closes it. */
 const KEEP_ALIVE_MS = 120_000;
@@ -77,14 +79,15 @@ function websiteRequest(incoming: IncomingMessage, body: Buffer): Request {
     if (value === undefined || ROUTE_HEADERS.test(name) || name === 'connection' || name === 'keep-alive' || name === 'transfer-encoding') continue;
     headers.set(name, Array.isArray(value) ? value.join(', ') : value);
   }
-  const host = one(incoming.headers[FRONT_HOST_HEADER]) ?? incoming.headers.host ?? 'localhost';
-  headers.set('host', host);
+  const site = new URL(one(incoming.headers[FRONT_SITE_HEADER]) ?? `https://${incoming.headers.host ?? 'localhost'}`);
+  headers.set('host', site.host);
   const address = one(incoming.headers[FRONT_ADDRESS_HEADER]);
   if (address) headers.set(CLIENT_IP_HEADER, address);
   const behindCloudflare = one(incoming.headers[FRONT_CLOUDFLARE_HEADER]);
   if (behindCloudflare) headers.set(CLOUDFLARE_VISITOR_HEADER, behindCloudflare);
   const method = incoming.method ?? 'GET';
-  return new Request(new URL(incoming.url ?? '/', `https://${host}`), {
+  // Put together, not resolved: a path like //elsewhere/api names no other site here.
+  return new Request(new URL(`${site.origin}${incoming.url?.startsWith('/') ? incoming.url : '/'}`), {
     method,
     headers,
     body: method === 'GET' || method === 'HEAD' || body.length === 0 ? undefined : new Uint8Array(body),
@@ -121,6 +124,7 @@ export function createProgram({ api, proof, other }: ProgramOptions): Program {
   const send = async (request: IncomingMessage, outgoing: ServerResponse, response: Response, last = false): Promise<void> => {
     const body = Buffer.from(await response.arrayBuffer());
     if (outgoing.destroyed) return; // the visitor is gone
+    if (isFront(request)) outgoing.setHeader(PROGRAM_HEADER, '1');
     // The connections of a program that is ending are closed one by one, each after its answer.
     if (last || closing) outgoing.setHeader('connection', 'close');
     const empty = request.method === 'HEAD' || response.status === 204 || response.status === 304;

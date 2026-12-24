@@ -4,7 +4,7 @@ import { EnvValidationError } from '@bedo/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BODY_LIMIT_BYTES } from '../src/app.js';
 import { type ApiHandler, clientIp } from '../src/serverless.js';
-import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, FRONT_HOST_HEADER, frontProof, type Program, type ProgramOptions } from '../src/server/program.js';
+import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions } from '../src/server/program.js';
 import { listeningPlace } from '../src/server/run.js';
 
 /** D-73: what is around the API when it runs as a program of its own. The API itself has its own tests. */
@@ -28,7 +28,7 @@ async function start(handle: ApiHandler['handle'], options: Partial<ProgramOptio
 
 function ask(path: string, { method = 'GET', headers = {}, body, front = true }: { method?: string; headers?: Record<string, string | string[]>; body?: Buffer | string; front?: boolean } = {}): Promise<Answer> {
   return new Promise((resolve, reject) => {
-    const request = http.request({ port, host: '127.0.0.1', path, method, headers: { ...(front ? { [FRONT_HEADER]: PROOF, [FRONT_HOST_HEADER]: 'bedochat.com' } : {}), ...headers } }, (response) => {
+    const request = http.request({ port, host: '127.0.0.1', path, method, headers: { ...(front ? { [FRONT_HEADER]: PROOF, [FRONT_SITE_HEADER]: 'https://bedochat.com' } : {}), ...headers } }, (response) => {
       const chunks: Buffer[] = [];
       response.on('data', (chunk: Buffer) => chunks.push(chunk));
       response.on('end', () => resolve({ status: response.statusCode!, headers: response.headers, body: Buffer.concat(chunks).toString() }));
@@ -54,12 +54,14 @@ describe('the API as a program of its own (D-73)', () => {
       const answer = await ask('/api/v1/me', { front: false, headers: proof === null ? {} : { [FRONT_HEADER]: proof } });
       expect(answer.status).toBe(404);
       expect(answer.headers.connection).toBe('close');
+      // Nor is it told that it reached the program, so a front with another secret does not show this to its visitors.
+      expect(answer.headers[PROGRAM_HEADER]).toBeUndefined();
       expect(JSON.parse(answer.body).error.code).toBe('NOT_FOUND');
     }
     await ask('/trial/files/1', { front: false });
     expect(handle).not.toHaveBeenCalled();
     expect(other).not.toHaveBeenCalled();
-    expect((await ask('/api/v1/me')).status).toBe(200);
+    expect(await ask('/api/v1/me')).toMatchObject({ status: 200, headers: { [PROGRAM_HEADER]: '1' } });
     expect(PROOF).toMatch(/^[0-9a-f]{64}$/);
     expect(frontProof('another secret')).not.toBe(PROOF);
   });
@@ -83,6 +85,18 @@ describe('the API as a program of its own (D-73)', () => {
     expect(headers).toMatchObject({ host: 'bedochat.com', cookie: 'a=1; b=2', authorization: 'Bearer x', origin: 'https://bedochat.com', 'x-bedo-csrf': '1' });
     // The proof goes no further than this.
     expect(JSON.stringify(headers)).not.toContain(PROOF);
+  });
+
+  it('takes the site from the front, and no other one from the path', async () => {
+    const seen: Request[] = [];
+    await start(async (request) => {
+      seen.push(request);
+      return json({});
+    });
+    await ask('/api/v1/me', { headers: { [FRONT_SITE_HEADER]: 'http://localhost:3100', host: 'program' } });
+    expect([seen[0]!.url, seen[0]!.headers.get('host')]).toEqual(['http://localhost:3100/api/v1/me', 'localhost:3100']);
+    await ask('//elsewhere.test/api/v1/me');
+    expect([seen[1]!.url, seen[1]!.headers.get('host')]).toEqual(['https://bedochat.com//elsewhere.test/api/v1/me', 'bedochat.com']);
   });
 
   it('believes only the front about who the visitor is', async () => {

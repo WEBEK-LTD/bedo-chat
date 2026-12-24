@@ -6,7 +6,7 @@ import { normalizePhone } from '../common/phone.js';
 import { DatabaseService } from '../database/database.service.js';
 import { type ApiHandler, createApiHandler } from '../serverless.js';
 import { ScheduledService } from '../messaging/scheduled.service.js';
-import { createProgram, FRONT_HOST_HEADER, type Program } from '../server/program.js';
+import { createProgram, FRONT_SITE_HEADER, type Program } from '../server/program.js';
 import { NoPush, TrialCodes } from './codes.js';
 import { TRIAL_FILES_PATH, TrialFiles, TrialMediaStorage, TrialPhotoStorage, visitorOrigin } from './files.js';
 import { TRIAL_REALTIME_PATH, TrialRealtime } from './realtime.js';
@@ -90,7 +90,7 @@ export async function createTrial(options: TrialOptions): Promise<Program> {
     proof: options.proof,
     async other(request, response) {
       if (!request.url?.startsWith(TRIAL_FILES_PATH)) return false;
-      await visitorOrigin.run(`https://${String(request.headers[FRONT_HOST_HEADER] ?? request.headers.host)}`, () => files.serve(request, response));
+      await visitorOrigin.run(String(request.headers[FRONT_SITE_HEADER] ?? `https://${request.headers.host}`), () => files.serve(request, response));
       return true;
     },
   });

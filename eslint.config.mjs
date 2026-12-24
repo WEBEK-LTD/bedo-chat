@@ -11,6 +11,8 @@ export default tseslint.config(
       // D-26: the Admin Dashboard's static export and its copy inside the web app are build output.
       '**/out/**',
       'apps/web/public/admin/**',
+      // D-74: the edge function that a build for the owner's server makes from apps/web/front.mjs.
+      '**/.netlify/**',
       '**/.turbo/**',
       '**/coverage/**',
       '**/next-env.d.ts',

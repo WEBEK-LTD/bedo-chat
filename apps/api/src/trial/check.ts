@@ -8,7 +8,7 @@ import { sql } from 'kysely';
 import { WebSocket } from 'ws';
 import { TokenService } from '../auth/token.service.js';
 import { hashToken, randomToken } from '../common/crypto.js';
-import { FRONT_ADDRESS_HEADER, FRONT_HEADER, FRONT_HOST_HEADER } from '../server/program.js';
+import { FRONT_ADDRESS_HEADER, FRONT_HEADER, FRONT_SITE_HEADER } from '../server/program.js';
 import { CHAT_MEDIA_BUCKET, STICKERS_BUCKET } from '../storage/media-storage.js';
 import { PROFILE_PHOTO_BUCKET } from '../storage/profile-photo-storage.js';
 import type { TrialFiles } from './files.js';
@@ -79,7 +79,7 @@ export async function checkTrial(options: CheckOptions): Promise<CheckResult> {
           timeout: 30_000,
           headers: {
             [FRONT_HEADER]: proof,
-            [FRONT_HOST_HEADER]: HOST,
+            [FRONT_SITE_HEADER]: `https://${HOST}`,
             [FRONT_ADDRESS_HEADER]: phone.address,
             host: HOST,
             ...(phone.token ? { authorization: `Bearer ${phone.token}` } : {}),
@@ -166,7 +166,7 @@ export async function checkTrial(options: CheckOptions): Promise<CheckResult> {
       const [ana, omar] = (two = [await signUp('Trial One'), await signUp('Trial Two')]) as [Phone & { id: string }, Phone & { id: string }];
       const chat = await ask<Chat>('POST', '/v1/chats', ana, { userId: omar.id });
       const channel = await ask<RealtimeChannelResponse>('GET', '/v1/realtime/channel', omar);
-      const socket = new WebSocket(`ws+unix://${program}:/realtime/v1/websocket?apikey=${channel.apiKey}&vsn=1.0.0`, { headers: { [FRONT_HEADER]: proof, [FRONT_HOST_HEADER]: HOST } });
+      const socket = new WebSocket(`ws+unix://${program}:/realtime/v1/websocket?apikey=${channel.apiKey}&vsn=1.0.0`, { headers: { [FRONT_HEADER]: proof, [FRONT_SITE_HEADER]: `https://${HOST}` } });
       try {
         await new Promise<void>((resolve, reject) => {
           socket.once('error', reject);

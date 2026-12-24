@@ -19,7 +19,8 @@
         "openapi/**"
       ],
       "env": [
-        "NEXT_PUBLIC_*"
+        "NEXT_PUBLIC_*",
+        "BEDO_API_ORIGIN"
       ],
       "passThroughEnv": [
         "DATABASE_URL",
@@ -40,7 +41,8 @@
         "^build"
       ],
       "env": [
-        "NEXT_PUBLIC_*"
+        "NEXT_PUBLIC_*",
+        "BEDO_API_ORIGIN"
       ],
       "passThroughEnv": [
         "DATABASE_URL",
@@ -63,7 +65,8 @@
         "@bedo/admin#build"
       ],
       "env": [
-        "NEXT_PUBLIC_*"
+        "NEXT_PUBLIC_*",
+        "BEDO_API_ORIGIN"
       ],
       "passThroughEnv": [
         "DATABASE_URL",

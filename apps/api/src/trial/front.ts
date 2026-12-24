@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import https from 'node:https';
-import { FRONT_ADDRESS_HEADER, FRONT_HEADER, FRONT_HOST_HEADER } from '../server/program.js';
+import { FRONT_ADDRESS_HEADER, FRONT_HEADER, FRONT_SITE_HEADER } from '../server/program.js';
 import { TRIAL_FILES_PATH } from './files.js';
 import { TRIAL_REALTIME_PATH } from './realtime.js';
 
@@ -63,7 +63,7 @@ export function createFront({ program, proof, key, pages }: FrontOptions): http.
     return {
       ...headers,
       [FRONT_HEADER]: proof,
-      [FRONT_HOST_HEADER]: request.headers.host,
+      [FRONT_SITE_HEADER]: `https://${request.headers.host}`,
       // cloudflared says who the visitor is; it is the only one that calls here.
       [FRONT_ADDRESS_HEADER]: String(request.headers['cf-connecting-ip'] ?? request.socket.remoteAddress ?? ''),
     };

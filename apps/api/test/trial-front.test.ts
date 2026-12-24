@@ -125,12 +125,12 @@ describe('the front of the trial (D-73)', () => {
     const answer = await ask('/api/v1/chats?x=1', {
       method: 'POST',
       body: '{"a":1}',
-      headers: { cookie: 'session=1', 'content-type': 'application/json', origin: 'https://words.trycloudflare.com', 'x-bedo-csrf': '1', 'x-bedo-front': 'mine', 'x-bedo-address': '6.6.6.6', 'x-bedo-host': 'evil.test', 'x-bedo-dispatch': 'mine' },
+      headers: { cookie: 'session=1', 'content-type': 'application/json', origin: 'https://words.trycloudflare.com', 'x-bedo-csrf': '1', 'x-bedo-front': 'mine', 'x-bedo-address': '6.6.6.6', 'x-bedo-site': 'https://evil.test', 'x-bedo-dispatch': 'mine' },
     });
     expect([answer.status, answer.body.toString(), answer.headers['set-cookie']]).toEqual([201, '{"ok":true}', ['a=1', 'b=2']]);
     const [{ request, body }] = atProgram as [{ request: IncomingMessage; body: string }];
     expect([request.method, request.url, body]).toEqual(['POST', '/api/v1/chats?x=1', '{"a":1}']);
-    expect(request.headers).toMatchObject({ 'x-bedo-front': PROOF, 'x-bedo-address': '198.51.100.4', 'x-bedo-host': 'words.trycloudflare.com', 'x-bedo-csrf': '1', origin: 'https://words.trycloudflare.com' });
+    expect(request.headers).toMatchObject({ 'x-bedo-front': PROOF, 'x-bedo-address': '198.51.100.4', 'x-bedo-site': 'https://words.trycloudflare.com', 'x-bedo-csrf': '1', origin: 'https://words.trycloudflare.com' });
     expect(request.headers['x-bedo-dispatch']).toBeUndefined();
     await ask('/api');
     await ask('/trial/files/abc.def');

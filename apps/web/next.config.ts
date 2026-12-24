@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
 import { storageOrigin } from './csp.mjs';
+import { apiOrigin } from './front.mjs';
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -25,6 +26,10 @@ if (process.env.NEXT_PUBLIC_STORAGE_ORIGIN) {
   storageOrigin(process.env.NEXT_PUBLIC_STORAGE_ORIGIN);
 }
 
+// D-74: the address of the API's program on the owner's server. When a build is given one, the site's /api route passes
+// requests on to it, and the API itself is not built into the site. Without it (as today) nothing here changes.
+const apiServer = process.env.BEDO_API_ORIGIN ? apiOrigin(process.env.BEDO_API_ORIGIN) : null;
+
 const securityHeaders = [
   { key: 'X-Frame-Options', value: 'DENY' },
   { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -46,9 +51,13 @@ const config: NextConfig = {
   serverExternalPackages: ['@node-rs/argon2', '@node-rs/bcrypt', 'pg'],
   outputFileTracingRoot: path.join(appDir, '../..'),
   turbopack: {
-    // Optional packages NestJS, Fastify and pg load only for features Bedo Chat does not use.
-    resolveAlias: Object.fromEntries(OPTIONAL_PACKAGES.map((name) => [name, './app/api/_optional/absent.js'])),
+    resolveAlias: {
+      // Optional packages NestJS, Fastify and pg load only for features Bedo Chat does not use.
+      ...Object.fromEntries(OPTIONAL_PACKAGES.map((name) => [name, './app/api/_optional/absent.js'])),
+      ...(apiServer ? { '@bedo/api/serverless': './app/api/_on-server/serverless.ts' } : {}),
+    },
   },
+  env: apiServer ? { BEDO_API_ORIGIN: apiServer } : {},
   // Local development only (`next dev`): the Admin Dashboard's own dev server (port 3001, basePath /admin) is shown
   // under this site's /admin, so the dashboard, the web app and the API share one origin as in production
   // (D-36). Production builds have no rewrites: Netlify serves the admin's static export from public/admin.

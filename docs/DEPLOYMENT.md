@@ -184,6 +184,10 @@ instance may ever have; a request normally uses one, closed after the response, 
 `WAABEK_API_KEY` must not be set: the API refuses to start with it (D-32); the key is set from the Admin Dashboard
 (section 4a the first time, then *OTP / WhatsApp*).
 
+`BEDO_API_ORIGIN` is **not set today** and is not a variable for this list: it belongs into both `netlify.toml` files on
+the day when the API moves to the owner's server (D-74). A build with it passes `/api` on to that address and does not
+contain the API.
+
 **Previews.** Every deploy of the site runs the API. Do not open pull requests or branch deploys against this site
 while the variables apply to all deploy contexts: a preview would be a second, unreviewed API on the production
 database. If previews are wanted later, give the server variables a value for the **Production** context only.

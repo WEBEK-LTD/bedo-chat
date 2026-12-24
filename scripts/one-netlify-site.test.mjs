@@ -114,7 +114,8 @@ test('the web build always builds the admin export first, and neither build is r
     assert.deepEqual(task.passThroughEnv, turbo.tasks.build.passThroughEnv);
   }
   const pkg = JSON.parse(read('apps/web/package.json'));
-  assert.equal(pkg.scripts.build, 'node ../../scripts/bundle-admin-into-web.mjs && next build');
+  // D-74: api-front.mjs takes away an edge function that an earlier build left, or makes one when the API is on a server.
+  assert.equal(pkg.scripts.build, 'node ../../scripts/bundle-admin-into-web.mjs && node ../../scripts/api-front.mjs && next build');
   assert.match(read('.gitignore'), /^apps\/web\/public\/admin\/$/m);
 });
 
@@ -144,7 +145,8 @@ test('either Package directory builds the one site: both netlify.toml files are 
 test('the one-site build needs no API address: both apps call /api on the site itself (D-36)', () => {
   for (const file of ['apps/web/netlify.toml', 'apps/admin/netlify.toml']) {
     const toml = read(file);
-    assert.doesNotMatch(toml, /NEXT_PUBLIC_API_URL|API_ORIGIN|EDGE_SECRET|REDIS_URL/, file);
+    // BEDO_API_ORIGIN (D-74) is not for the apps: it is where the site itself passes /api on to (scripts/api-front.test.mjs).
+    assert.doesNotMatch(toml, /NEXT_PUBLIC_API_URL|(?<!\bBEDO_)API_ORIGIN|EDGE_SECRET|REDIS_URL/, file);
   }
   for (const file of ['apps/web/app/_lib/api.ts', 'apps/admin/app/_lib/api.ts']) {
     const source = read(file);
