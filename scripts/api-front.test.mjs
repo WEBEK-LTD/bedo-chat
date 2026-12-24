@@ -153,8 +153,9 @@ test('an answer that is not the program\'s own is "temporarily unavailable" and 
   ];
   for (const [status, headers, body] of pages) {
     answer = (_request, response) => response.writeHead(status, headers).end(body);
-    const { state, response } = await pass('/api/v1/me?token=hidden');
+    const { state, response, why } = await pass('/api/v1/me?token=hidden');
     assert.equal(state, 'away');
+    assert.equal(why.split(',')[0], `answered with ${status} by ${headers.server ?? 'something'} on the way`);
     assert.equal(response.status, 503, String(status));
     assert.equal(response.headers.get('retry-after'), '5');
     assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -170,8 +171,9 @@ test('an answer that is not the program\'s own is "temporarily unavailable" and 
 });
 
 test('a server that is not there, and one that hangs up', async () => {
-  const { state, response } = await pass('/api/v1/me', {}, { origin: 'http://127.0.0.1:9' });
+  const { state, response, why } = await pass('/api/v1/me', {}, { origin: 'http://127.0.0.1:9' });
   assert.equal(state, 'away');
+  assert.match(why, /^TypeError: fetch failed: /);
   assert.equal(response.status, 503);
   assert.equal((await response.json()).error.code, 'SERVICE_UNAVAILABLE');
   answer = (request) => request.socket.destroy();
@@ -188,6 +190,12 @@ test('what the server says about itself comes with its answer, and not to the vi
     assert.equal(response.headers.get('x-bedo-program'), null);
     assert.deepEqual(await response.json(), { said: word });
   }
+  // Which version it is, for the site's build.
+  answer = (_request, response) => response.writeHead(200, { 'x-bedo-program': 'open', 'x-bedo-updates': '{"running":"abc"}' }).end('{}');
+  const { updates, why, response } = await pass('/api/health/live');
+  assert.equal(updates, '{"running":"abc"}');
+  assert.equal(why, undefined);
+  assert.equal(response.headers.get('x-bedo-updates'), null);
 });
 
 test('a body is read up to what the API takes', async () => {
@@ -219,8 +227,9 @@ test('the same request once more, for the site itself', async () => {
 });
 
 test('without the secret (a preview of the site) nobody is asked', async () => {
-  const { state, response } = await pass('/api/v1/me', {}, { secret: undefined });
+  const { state, response, why } = await pass('/api/v1/me', {}, { secret: undefined });
   assert.equal(state, 'away');
+  assert.match(why, /ACCESS_TOKEN_SECRET is not set/);
   assert.equal(response.status, 503);
   assert.equal(seen.length, 0);
   assert.match(said(), /ACCESS_TOKEN_SECRET is not set here/);

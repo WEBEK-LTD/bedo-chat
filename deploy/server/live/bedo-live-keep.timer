@@ -1,0 +1,11 @@
+[Unit]
+Description=Bedo Family: gives the site's other database what is new, every minute
+
+[Timer]
+# As soon as the server has started: until then its program does not know that the site works here.
+OnActiveSec=1s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

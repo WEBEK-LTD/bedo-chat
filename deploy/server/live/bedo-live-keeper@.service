@@ -1,0 +1,18 @@
+[Unit]
+Description=Bedo Family: the site's way between the two databases (%i)
+After=bedo-live-db.service network-online.target
+
+[Service]
+# %i is check, move or back. It belongs to the system, and not to the window in which somebody typed it.
+Type=oneshot
+User=bedo-db
+Group=bedo-db
+EnvironmentFile=/etc/bedo-live/keeper.env
+RuntimeDirectory=bedo-live-keeper
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/flock --timeout 120 --conflict-exit-code 75 /run/bedo-live-keeper /opt/bedo-live/current/node /opt/bedo-live/current/dist/server/keeper-main.js %i
+# However it ended, also when it was killed: the next run looks at both databases and puts right what was cut off.
+ExecStopPost=+/usr/bin/systemctl start --no-block bedo-live-keep.service
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+MemoryMax=2G

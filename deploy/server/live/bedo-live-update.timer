@@ -1,0 +1,10 @@
+[Unit]
+Description=Bedo Family: looks for a newer version of the site's program, every minute
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

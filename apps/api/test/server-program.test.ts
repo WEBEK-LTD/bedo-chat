@@ -7,10 +7,10 @@ import { EnvValidationError } from '@bedo/config';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { BODY_LIMIT_BYTES } from '../src/app.js';
 import { type ApiHandler, clientIp } from '../src/serverless.js';
-import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions, type ServerState } from '../src/server/program.js';
+import { createProgram, FRONT_ADDRESS_HEADER, FRONT_CLOUDFLARE_HEADER, FRONT_HEADER, frontProof, FRONT_SITE_HEADER, type Program, PROGRAM_HEADER, type ProgramOptions, type ServerState, UPDATES_HEADER } from '../src/server/program.js';
 import { listeningPlace } from '../src/server/run.js';
 import { serverSettings } from '../src/server/settings.js';
-import { stateIn } from '../src/server/state.js';
+import { stateIn, updatesIn } from '../src/server/state.js';
 
 /** D-73: what is around the API when it runs as a program of its own. The API itself has its own tests. */
 const PROOF = frontProof('a secret that only the two sides have 0123456789');
@@ -286,6 +286,38 @@ describe('the server that the site works with, or not (D-76)', () => {
     });
     expect(await answer).toBe(503);
     expect(handle).not.toHaveBeenCalled();
+  });
+
+  it('says which version it is when the site asks how it is, whatever its state, and only then', async () => {
+    let state: ServerState = 'closed';
+    let said: string | null = '{"running":"abc"}';
+    await start(async () => json({}), { state: () => state, updates: () => said });
+    for (state of ['closed', 'moving', 'open'] as const) {
+      expect((await ask('/api/health/live')).headers[UPDATES_HEADER]).toBe(said);
+      expect((await ask('/api/health/live?a=1')).headers[UPDATES_HEADER]).toBe(said);
+      expect((await ask('/api/v1/me')).headers[UPDATES_HEADER]).toBeUndefined();
+    }
+    expect((await ask('/api/health/live', { front: false })).headers[UPDATES_HEADER]).toBeUndefined();
+    said = null;
+    expect((await ask('/api/health/live')).headers[UPDATES_HEADER]).toBeUndefined();
+  });
+
+  it('reads its version from the file that the updates write, and leaves out why one did not work', () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'bedo-updates-'));
+    const file = path.join(folder, 'updates.json');
+    try {
+      const updates = updatesIn(file);
+      expect(updates()).toBeNull();
+      writeFileSync(file, 'not JSON');
+      expect(updates()).toBeNull();
+      const [running, main] = ['a'.repeat(40), 'b'.repeat(40)];
+      writeFileSync(file, JSON.stringify({ running, main, looked: '2026-12-24T14:05:12Z', failed: main, why: 'what somebody on the server has to know' }));
+      expect(JSON.parse(updates()!)).toEqual({ running, main, looked: '2026-12-24T14:05:12Z', failed: main });
+      writeFileSync(file, JSON.stringify({ running: null, main, looked: 'two\r\nlines', failed: 5 }));
+      expect(JSON.parse(updates()!)).toEqual({ running: null, main, looked: null, failed: 5 });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('reads the state from its file every time, and is closed when it does not know', () => {

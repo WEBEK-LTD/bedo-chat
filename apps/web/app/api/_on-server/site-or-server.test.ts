@@ -18,10 +18,11 @@ vi.mock('@bedo/api/serverless', () => ({ handleApiRequest: (request: Request, op
 
 /** The program on the server. */
 let server: 'open' | 'moving' | 'closed' | 'away' = 'closed';
+let updates: object | undefined;
 const asked = vi.fn(async (_url: string, init: RequestInit) => {
-  if (server === 'away') throw new TypeError('fetch failed');
+  if (server === 'away') throw new TypeError('fetch failed', { cause: Object.assign(new Error('no such name'), { code: 'ENOTFOUND' }) });
   const body = init.body ? new TextDecoder().decode(init.body as Uint8Array) : '';
-  return new Response(`the server ${body}`, { status: server === 'open' ? 200 : 503, headers: { 'x-bedo-program': server } });
+  return new Response(`the server ${body}`, { status: server === 'open' ? 200 : 503, headers: { 'x-bedo-program': server, ...(updates ? { 'x-bedo-updates': JSON.stringify(updates) } : {}) } });
 });
 
 describe('the site or the server (D-76)', () => {
@@ -133,12 +134,16 @@ describe('the site or the server (D-76)', () => {
     abandoned = true;
     for (const state of ['closed', 'moving', 'open', 'away'] as const) {
       server = state;
+      const why = state === 'away' ? { why: 'TypeError: fetch failed: ENOTFOUND' } : {};
       siteOpen = true;
-      expect(await who()).toEqual({ site: 'open', server: state, milliseconds: expect.any(Number) });
+      expect(await who()).toEqual({ site: 'open', server: state, milliseconds: expect.any(Number), ...why });
       siteOpen = false;
-      expect(await who()).toEqual({ site: 'closed', server: state, milliseconds: expect.any(Number) });
+      expect(await who()).toEqual({ site: 'closed', server: state, milliseconds: expect.any(Number), ...why });
       expect(siteOpen).toBe(false);
     }
+    [server, updates] = ['open', { running: 'a', main: 'b' }];
+    expect(await who()).toEqual({ site: 'closed', server: 'open', milliseconds: expect.any(Number), updates });
+    updates = undefined;
     site.mockResolvedValueOnce(new Response('no database', { status: 503 }));
     expect(await (await answerHereOrThere(new Request(`https://bedochat.test${SERVER_PATH}`), { after })).json()).toMatchObject({ site: 'away' });
     // The next one is asked as if nothing had been.

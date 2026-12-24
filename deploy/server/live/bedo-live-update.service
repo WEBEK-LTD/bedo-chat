@@ -1,0 +1,11 @@
+[Unit]
+Description=Bedo Family: brings the newest version of the site's program
+After=bedo-live-db.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/bedo-live/bin/bedo-live update by-itself
+TimeoutStartSec=45min
+# It asks every minute, and only what it says itself goes into the journal.
+SyslogLevel=notice
+LogLevelMax=notice

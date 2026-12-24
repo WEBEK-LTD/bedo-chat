@@ -1,0 +1,37 @@
+[Unit]
+Description=Bedo Family: the way from the website to this server, through Cloudflare (%i of 2)
+# This server calls out for it. No port is opened.
+Wants=bedo-live.socket network-online.target
+After=bedo-live.socket network-online.target
+ConditionPathExists=/etc/bedo-live/link.yml
+StartLimitIntervalSec=0
+
+[Service]
+# It says when Cloudflare has answered.
+Type=notify
+User=bedo-link
+Group=bedo-link
+ExecStart=/opt/bedo-live/cloudflared tunnel --config /etc/bedo-live/link.yml --no-autoupdate run
+Restart=always
+RestartSec=2
+TimeoutStartSec=60
+TimeoutStopSec=40
+
+InaccessiblePaths=/etc/bedo-db -@COPIES@ -@DATA@ -/run/bedo-db
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+CPUQuota=200%
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

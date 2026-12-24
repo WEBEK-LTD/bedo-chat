@@ -1,0 +1,258 @@
+#!/bin/bash
+# bedo-live: the Bedo Family site on this server (D-76).
+#
+#   bedo-live status    where the site works, up to when the other database has everything, and what runs here
+#   bedo-live check     tries everything that the site needs here. Nothing is changed by it
+#   bedo-live move      the site moves to this server. It stands still for a moment, and nothing is lost
+#   bedo-live back      the site goes back to the old database, with everything that was written here
+#
+#   bedo-live update    brings the site's newest program now (it looks for one by itself every minute)
+#   bedo-live keys      gets the site's keys again, after one of them was changed
+#   bedo-live link      makes the way from the website to this server again
+#   bedo-live remove    takes all of this away from the server, as long as the site does not work here
+#
+# The site works with one of two databases, and the other one gets what is new every minute. If anything goes wrong during
+# a move, the site goes on with the database that it came from.
+set -Eeuo pipefail
+trap 'echo "STOPPED in line $LINENO: $BASH_COMMAND" >&2' ERR
+umask 022
+
+SHARE=/opt/bedo-live/share
+# shellcheck source=deploy/server/live/common.sh
+. "$SHARE/common.sh"
+[ "$(id -u)" = 0 ] || { echo 'Run this as root.' >&2; exit 1; }
+cd / # the users that work here may not enter the folder in which this was typed
+settings
+
+# --- the site's way between the two databases --------------------------------------------------------------------------
+
+run_keeper() { # run_keeper <check, move or back>: shows what it says. It belongs to the system, not to this window
+  local unit=bedo-live-keeper@$1.service cursor follow ok=yes
+  systemctl reset-failed "$unit" 2> /dev/null || true
+  cursor=$(journalctl -q -n 0 --show-cursor | sed -n 's/^-- cursor: //p')
+  journalctl -q -f --no-tail -o cat ${cursor:+"--after-cursor=$cursor"} "_SYSTEMD_UNIT=$unit" 2> /dev/null &
+  follow=$!
+  [ "$1" = check ] || trap 'kill "$follow" 2> /dev/null; printf "\nIt goes on without this window. To see how it ended: bedo-live status\n"; exit 130' INT
+  systemctl start "$unit" 2> /dev/null || ok=no
+  sleep 1
+  kill "$follow" 2> /dev/null || true
+  wait "$follow" 2> /dev/null || true
+  trap - INT
+  [ "$(systemctl show -p ExecMainStatus --value "$unit")" != 75 ] || echo '  Another look at the two databases takes longer than two minutes. Try again in a moment.'
+  [ "$ok" = yes ]
+}
+
+found_by_site() { # does the website reach this server? A new address takes a while to be known everywhere
+  local answer why said='' last=$((SECONDS + ${BEDO_LIVE_PATIENCE:-2100}))
+  while :; do
+    answer=$(ask_site /api/health/server || true)
+    case $answer in
+      '') why="$SITE_HOST does not answer" ;;
+      *'"server":"away"'*) why=$(sed -nE 's/.*"why":"([^"]*)".*/\1/p' <<< "$answer") ;;
+      *'"server":"'*) [ -z "$said" ] || echo '  Now it does'; return 0 ;;
+      *) echo "  NO  $SITE_HOST is not the newest version yet: it does not know of a server"; return 1 ;;
+    esac
+    [ "$SECONDS" -lt "$last" ] || { echo "  NO  the website does not reach this server: ${why:-no reason is known}"; return 1; }
+    [ -n "$said" ] || printf '  The website does not reach this server yet (%s).\n  A new address can take up to half an hour to be known everywhere. This looks again every few seconds.\n' "${why:-no reason is known}"
+    said=yes
+    sleep 10
+  done
+}
+
+runs_here() { # are the database, the program and the way from the website there?
+  local unit wrong=''
+  for unit in bedo-live-db.service bedo-live.socket "${PROGRAMS[@]}" "${LINKS[@]}" bedo-live-keep.timer bedo-live-update.timer; do
+    systemctl is-active --quiet "$unit" || { echo "  NO  $unit does not run. Why: journalctl -u $unit -n 30"; wrong=yes; }
+  done
+  [ -z "$wrong" ] || return 1
+  echo '  OK  the database, the program (twice) and the way from the website (twice) run'
+}
+
+encrypted_values() { # two of the values that only the site's keys open, still encrypted
+  own bedo -c "select json_build_object('totp', (select totp_secret_enc from app.admin_accounts where totp_secret_enc is not null order by created_at limit 1),
+    'waabek', (select waabek_api_key_enc from app.otp_settings where waabek_api_key_enc is not null limit 1))"
+}
+
+check() {
+  local wrong=''
+  step 'This server'
+  runs_here || wrong=yes
+  right_time || wrong=yes
+  step "What the site needs from outside, tried with the site's own keys"
+  encrypted_values | as_program bedo-live-checks "$CURRENT" checks-main.js || wrong=yes
+  step 'The way from the website to this server, and the two databases'
+  if ! found_by_site; then
+    wrong=yes
+  elif works_here; then
+    echo '  The site works here already'
+  else
+    run_keeper check || wrong=yes
+  fi
+  [ -z "$wrong" ]
+}
+
+move() {
+  ! works_here || stop 'the site works on this server already.'
+  check || stop 'something above is not right yet, so the site was not moved. It goes on as before.'
+  step 'The site moves to this server'
+  cat << 'END'
+  It stands still for a moment, about as long as the look at the two databases took just now. What people write meanwhile
+  waits in their app and is sent by itself. If anything goes wrong, the site goes on with the old database.
+END
+  says_yes 'Move it now?' || { printf '\nNothing was moved.\n'; exit 1; }
+  echo
+  if ! run_keeper move; then
+    printf '\nThe site was not moved. Where it is now: bedo-live status\n' >&2
+    exit 1
+  fi
+  printf '\nMOVED. The site works on this server now, and the old database gets everything that is new every minute.\n'
+}
+
+back() {
+  works_here || stop 'the site does not work on this server.'
+  step 'The site goes back to the old database'
+  cat << 'END'
+  With everything that was written on this server. It stands still for a moment, and what people write meanwhile waits in
+  their app and is sent by itself.
+END
+  says_yes 'Go back now?' || { printf '\nNothing was changed.\n'; exit 1; }
+  echo
+  if ! run_keeper back; then
+    printf '\nThe site did not go back. Where it is now: bedo-live status\n' >&2
+    exit 1
+  fi
+  printf '\nBACK. The site works with the old database again. This server stays ready beside it.\n'
+}
+
+status() {
+  local unit running=0 ways=0
+  echo 'The Bedo Family site:'
+  if [ -e "$CURRENT/dist/server/status-main.js" ]; then "$CURRENT/node" "$CURRENT/dist/server/status-main.js" "$KEEPER" "$UPDATES"; else echo '  Its program is not here yet. Run the installer.'; fi
+  for unit in "${PROGRAMS[@]}"; do ! systemctl is-active --quiet "$unit" || running=$((running + 1)); done
+  for unit in "${LINKS[@]}"; do ! systemctl is-active --quiet "$unit" || ways=$((ways + 1)); done
+  echo 'On this server:'
+  echo "  Database: $(systemctl is-active bedo-live-db.service || true). Program: $running of ${#PROGRAMS[@]} run. Way from the website ($LINK_HOST): $ways of ${#LINKS[@]} run."
+  [ ! -d "$DATA" ] || echo "  Free space: $(($(df -Pm "$DATA" | awk 'NR == 2 { print $4 }') / 1024)) GB."
+}
+
+# --- what it needs -----------------------------------------------------------------------------------------------------
+
+keys() {
+  local new=$CONFIG/keys.new
+  only_one_or_stop
+  [ -s /etc/bedo-db/site.token ] || stop 'this server is not connected with the Admin Dashboard yet (Server copies -> Connect a server).'
+  rm -f "$new"
+  # Root opens the two files; the program gets them open, and can enter neither of the two folders.
+  if ! (umask 077 && as_program bedo-live-keys "$CURRENT" keys-main.js < /etc/bedo-db/site.token > "$new"); then
+    rm -f "$new"
+    exit 1
+  fi
+  chown bedo-live:bedo-live "$new"
+  chmod 0400 "$new"
+  mv "$new" "$CONFIG/keys.json"
+  echo "  The site's keys are here. Only its program can read them."
+  if systemctl is-active --quiet "${PROGRAMS[@]}"; then
+    one_by_one "${PROGRAMS[@]}" || stop 'the program does not start with these keys: journalctl -u bedo-live@1 -n 30'
+  fi
+}
+
+link() { # a tunnel of Cloudflare's: this server calls Cloudflare, and what comes for $LINK_HOST is led here through that call
+  local home=/run/bedo-link name number said line
+  only_one_or_stop
+  shown() { while IFS= read -r line; do echo "  | $line"; done <<< "$said"; }
+  cloudflared() {
+    runuser -u bedo-link -- env -i "HOME=$home" PATH=/usr/bin:/bin ${https_proxy:+"https_proxy=$https_proxy"} ${no_proxy:+"no_proxy=$no_proxy"} \
+      "$PROGRAM/cloudflared" "$@"
+  }
+  if systemctl is-active --quiet "${LINKS[@]}"; then
+    says_yes 'There is a way from the website to this server already. Make a new one in its place?' || { printf '\nNothing was changed.\n'; exit 1; }
+  fi
+  rm -rf "$home"
+  install -d -o bedo-link -g bedo-link -m 0700 "$home"
+  trap 'rm -rf /run/bedo-link' EXIT
+  cat << END
+  Cloudflare has to allow this once. Open the link that comes now in a browser in which you are signed in to Cloudflare,
+  choose ${LINK_HOST#*.} there, and press Authorize. This window goes on by itself then.
+
+END
+  cloudflared tunnel login || stop 'Cloudflare was not reached, or did not allow it. Run this again: bedo-live link'
+  [ -s "$home/.cloudflared/cert.pem" ] || stop 'Cloudflare did not allow it. Run this again: bedo-live link'
+  name=bedo-live-$(date -u +%Y%m%d-%H%M%S)
+  said=$(cloudflared tunnel create --credentials-file "$home/link.json" "$name" 2>&1) ||
+    { shown >&2; stop 'Cloudflare did not make the way; the lines above say why.'; }
+  number=$(sed -nE 's/.*"TunnelID":"([0-9a-f-]{36})".*/\1/p' "$home/link.json")
+  [ -n "$number" ] || stop 'Cloudflare gave an answer that this program does not understand.'
+  if ! said=$(cloudflared tunnel route dns "$name" "$LINK_HOST" 2>&1); then
+    shown
+    says_yes "Cloudflare has another entry for $LINK_HOST already. Put this server in its place?" || stop "without the address $LINK_HOST the website cannot reach this server."
+    said=$(cloudflared tunnel route dns --overwrite-dns "$name" "$LINK_HOST" 2>&1) ||
+      { shown >&2; stop "the address $LINK_HOST could not be given to this server."; }
+  fi
+  install -o bedo-link -g bedo-link -m 0400 "$home/link.json" "$CONFIG/link.json"
+  install -m 0644 /dev/stdin "$CONFIG/link.yml" << END
+# The way from the website to this server, through Cloudflare. Written by bedo-live link.
+tunnel: $number
+credentials-file: $CONFIG/link.json
+no-autoupdate: true
+# Over TCP, port 7844, outgoing: install.sh looks whether that is open here.
+protocol: http2
+metrics: 127.0.0.1:0
+ingress:
+  - hostname: $LINK_HOST
+    service: unix:/run/bedo-live/program.sock
+  - service: http_status:404
+END
+  rm -rf "$home" # also what Cloudflare allowed: from now on this server can do no more there than use this one way
+  trap - EXIT
+  echo "  $LINK_HOST leads to this server now"
+  if systemctl is-enabled --quiet "${LINKS[@]}" 2> /dev/null; then one_by_one "${LINKS[@]}" || stop 'the way does not work: journalctl -u bedo-live-link@1 -n 30'; fi
+}
+
+remove() {
+  local name stand=none
+  only_one_or_stop
+  while_nothing_moves
+  if [ -n "$DATA" ] && [ -e "$DATA/data" ]; then
+    stand=$(stand_here) || stop 'the database here does not answer, so it cannot be seen whether the site works with it: systemctl status bedo-live-db'
+  fi
+  case $stand in
+    closed | none) ;;
+    *) stop 'the site works on this server, or is on its way. It has to go back first: bedo-live back' ;;
+  esac
+  cat << 'END'
+  This takes the program, its keys, its settings and this server's database of the live site away. The site goes on with
+  the old database, and the copies on this server (bedo-copy) stay.
+END
+  says_yes 'Take it away?' || { printf '\nNothing was changed.\n'; exit 1; }
+  systemctl disable --quiet --now bedo-live-update.timer bedo-live-keep.timer "${LINKS[@]}" bedo-live.socket "${PROGRAMS[@]}" bedo-live-db.service 2> /dev/null || true
+  go_on
+  systemctl stop 'bedo-live*' 2> /dev/null || true
+  rm -f /etc/systemd/system/bedo-live{.socket,@.service,-db.service,-link@.service,-keep.service,-keep.timer,-keeper@.service,-update.service,-update.timer}
+  systemctl daemon-reload
+  systemctl reset-failed 'bedo-live*' 2> /dev/null || true
+  [[ $DATA != /*/bedo-live ]] || rm -rf "$DATA"
+  rm -rf /etc/bedo-live /run/bedo-live-keeper /run/bedo-live /usr/local/bin/bedo-live /root/bedo-live /opt/bedo-live
+  for name in bedo-live bedo-link; do ! id "$name" > /dev/null 2>&1 || userdel "$name"; done
+  cat << END
+
+It is gone. At Cloudflare the entry for $LINK_HOST (DNS -> Records) and the tunnel whose name begins with bedo-live
+(Networks -> Tunnels) are left. They lead nowhere, and can be deleted there.
+END
+}
+
+case ${1:-} in
+  status) status ;;
+  check)
+    check || stop 'something above is not right yet.'
+    printf '\nEverything is right.\n' ;;
+  move) move ;;
+  back) back ;;
+  update)
+    # shellcheck source=deploy/server/live/update.sh
+    . "$SHARE/update.sh"
+    update "${2:-}" ;;
+  keys) keys ;;
+  link) link ;;
+  remove) remove ;;
+  *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; exit 2 ;;
+esac

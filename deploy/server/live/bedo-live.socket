@@ -1,0 +1,16 @@
+[Unit]
+Description=Bedo Family: the way to the site's program
+
+[Socket]
+# systemd opens it for both of the two programs, so nobody is refused while one of them starts again.
+ListenStream=/run/bedo-live/program.sock
+Service=bedo-live@1.service
+SocketUser=bedo-live
+# Only the way from the website (bedo-live-link@) may come in.
+SocketGroup=bedo-link
+SocketMode=0660
+# However often a program had to start again: the way to it is never shut.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

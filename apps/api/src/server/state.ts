@@ -23,3 +23,20 @@ export function stateIn(file: string): () => ServerState {
     return until && Date.now() < Number(until) * 1000 ? 'moving' : 'closed';
   };
 }
+
+/**
+ * Which version of the program this server runs, and which one is the newest (deploy/server/live/update.sh writes it), as
+ * the text of a header: the site's build waits until the server has the version that the new pages need. Without the
+ * reason of a failure, which is for people on the server.
+ */
+export function updatesIn(file: string): () => string | null {
+  return () => {
+    try {
+      const said = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      const shown = Object.fromEntries(['running', 'main', 'looked', 'failed'].map((name) => [name, /^[\w:-]{1,40}$/.test(String(said[name])) ? said[name] : null]));
+      return JSON.stringify(shown);
+    } catch {
+      return null;
+    }
+  };
+}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# The site's pg_dump, with the libraries that belong to it (keeper-main.js).
+LD_LIBRARY_PATH=/opt/bedo-live/pgsql/lib exec /opt/bedo-live/pgsql/bin/pg_dump "$@"

@@ -43,7 +43,8 @@ export async function answerHereOrThere(request: Request, options: ApiRequestOpt
 
 /**
  * What the server asks before it moves the site and after it, because only the site can try the way from here to there:
- * whether the site's own database is open for it, and what the server says about itself.
+ * whether the site's own database is open for it, and what the server says about itself, or why it was not reached. The
+ * site's build asks too, whether the server has the version that it needs (scripts/wait-for-server.mjs).
  */
 async function whoAnswers(request: Request, way: { origin: string; secret: string | undefined }): Promise<Response> {
   const began = Date.now();
@@ -61,5 +62,6 @@ async function whoAnswers(request: Request, way: { origin: string; secret: strin
   ]);
   await Promise.all([own.body?.cancel(), there.response.body?.cancel()]);
   const site = closed ? 'closed' : own.status === 200 ? 'open' : 'away';
-  return Response.json({ site, server: there.state, milliseconds: Date.now() - began }, { headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+  const { state: server, why, updates } = there;
+  return Response.json({ site, server, milliseconds: Date.now() - began, why, updates: updates && JSON.parse(updates) }, { headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 }

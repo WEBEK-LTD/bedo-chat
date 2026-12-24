@@ -19,6 +19,8 @@ const FRONT_PURPOSE = 'bedo website front v1';
  * An answer without it comes from something on the way.
  */
 const PROGRAM_HEADER = 'x-bedo-program';
+/** On its answer about its health: which version of the program it is, and which one is the newest (D-76). */
+const UPDATES_HEADER = 'x-bedo-updates';
 /** On a request that the edge hands back to the site: the server was asked already. */
 export const HANDED_BACK_HEADER = 'x-bedo-handed-back';
 /** Here the site says which of the two answers: its own API, or the server, as it finds it from where it is. */
@@ -35,7 +37,7 @@ const NOT_SENT =
   /^(?:x-bedo-(?:front|address|site|cloudflare-visitor|handed-back)|x-forwarded-.*|forwarded|x-real-ip|true-client-ip|cf-.*|cdn-loop|x-nf-.*|netlify-.*|via|host|connection|keep-alive|proxy-.*|transfer-encoding|te|trailer|upgrade|expect|content-length|accept-encoding)$/;
 /** Response headers of one connection, and those that Cloudflare says about itself: they are not true for this site. */
 const NOT_SHOWN =
-  /^(?:x-bedo-program|connection|keep-alive|proxy-.*|transfer-encoding|trailer|upgrade|content-encoding|content-length|set-cookie|server|via|date|age|alt-svc|nel|report-to|reporting-endpoints|server-timing|speculation-rules|cf-.*|cdn-.*|x-nf-.*)$/;
+  /^(?:x-bedo-(?:program|updates)|connection|keep-alive|proxy-.*|transfer-encoding|trailer|upgrade|content-encoding|content-length|set-cookie|server|via|date|age|alt-svc|nel|report-to|reporting-endpoints|server-timing|speculation-rules|cf-.*|cdn-.*|x-nf-.*)$/;
 
 /** @type {{ secret: string, proof: Promise<string> } | null} */
 let made = null;
@@ -110,12 +112,13 @@ export async function bodyOf(request) {
  *
  * `state` is what the server says about itself: `open`, it has carried the request out; `moving`, the site is on its way
  * between the two databases, and the answer is "busy"; `closed`, the site does not work with this server, and nothing was
- * done. `away`: no answer of the server's own. The answer that belongs to it is always one that the apps know.
+ * done. `away`: no answer of the server's own, and `why` says what came instead. The answer that belongs to it is always
+ * one that the apps know. `updates` is for the site's build, which waits for the server (scripts/wait-for-server.mjs).
  * @param {Pick<Request, 'method' | 'url' | 'headers'>} request As the browser sent it.
  * @param {Uint8Array<ArrayBuffer> | undefined} body
  * @param {{ origin: string, secret: string | undefined, address: string | null | undefined }} options Where the program
  *   is, the secret that both sides have, and the address from which the visitor reached Netlify.
- * @returns {Promise<{ state: 'open' | 'moving' | 'closed' | 'away', response: Response }>}
+ * @returns {Promise<{ state: 'open' | 'moving' | 'closed' | 'away', response: Response, why?: string, updates?: string }>}
  */
 export async function passOn(request, body, { origin, secret, address }) {
   const url = new URL(request.url);
@@ -123,7 +126,7 @@ export async function passOn(request, body, { origin, secret, address }) {
   if (!secret) {
     // A preview of the site: the server's variables are there for the live site only (docs/DEPLOYMENT.md, section 2).
     console.error(`The API: ACCESS_TOKEN_SECRET is not set here, so nothing can be asked of the server (${what})`);
-    return { state: 'away', response: unavailable() };
+    return { state: 'away', response: unavailable(), why: 'ACCESS_TOKEN_SECRET is not set for this site' };
   }
 
   const headers = new Headers();
@@ -142,14 +145,16 @@ export async function passOn(request, body, { origin, secret, address }) {
     // Put together, not resolved: a path like //elsewhere/api leads to no other place.
     answer = await fetch(`${origin}${url.pathname}${url.search}`, { method: request.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(ANSWER_LIMIT_MS) });
   } catch (error) {
-    console.error(`The API: the server was not reached for ${what}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
-    return { state: 'away', response: unavailable() };
+    const why = reason(error);
+    console.error(`The API: the server was not reached for ${what}: ${why}`);
+    return { state: 'away', response: unavailable(), why };
   }
   const state = answer.headers.get(PROGRAM_HEADER);
   if (state !== 'open' && state !== 'moving' && state !== 'closed') {
-    console.error(`The API: ${what} was answered with ${answer.status} by ${answer.headers.get('server') ?? 'something'} on the way, not by the server${answer.headers.has('cf-mitigated') ? ' (Cloudflare holds the site for a robot)' : ''}`);
+    const why = `answered with ${answer.status} by ${answer.headers.get('server') ?? 'something'} on the way, not by the server${answer.headers.has('cf-mitigated') ? ' (Cloudflare holds the site for a robot)' : ''}`;
+    console.error(`The API: ${what} was ${why}`);
     await answer.body?.cancel().catch(() => undefined);
-    return { state: 'away', response: unavailable() };
+    return { state: 'away', response: unavailable(), why };
   }
   const shown = new Headers();
   answer.headers.forEach((value, name) => {
@@ -159,7 +164,18 @@ export async function passOn(request, body, { origin, secret, address }) {
     if (!/^_{1,2}cf/i.test(cookie)) shown.append('set-cookie', cookie);
   }
   const empty = request.method === 'HEAD' || answer.status === 204 || answer.status === 304;
-  return { state, response: new Response(empty ? null : answer.body, { status: answer.status, headers: shown }) };
+  const updates = answer.headers.get(UPDATES_HEADER);
+  return { state, response: new Response(empty ? null : answer.body, { status: answer.status, headers: shown }), ...(updates ? { updates } : {}) };
+}
+
+/**
+ * What went wrong on the way. What fetch says itself is only "fetch failed".
+ * @param {unknown} error
+ */
+function reason(error) {
+  if (!(error instanceof Error)) return String(error);
+  const cause = /** @type {{ code?: string, message?: string } | undefined} */ (error.cause);
+  return [`${error.name}: ${error.message}`, cause?.code ?? cause?.message].filter(Boolean).join(': ');
 }
 
 /**

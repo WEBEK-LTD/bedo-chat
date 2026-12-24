@@ -9,7 +9,7 @@ export function passOn(
   request: Pick<Request, 'method' | 'url' | 'headers'>,
   body: Body,
   options: { origin: string; secret: string | undefined; address: string | null | undefined },
-): Promise<{ state: ServerState; response: Response }>;
+): Promise<{ state: ServerState; response: Response; why?: string; updates?: string }>;
 export function again(request: Request, body: Body, more?: Record<string, string>): Request;
 export function atEdge(
   request: Request,

@@ -1,0 +1,38 @@
+[Unit]
+Description=Bedo Family: the database of the live site
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=bedo-db
+# The site's program enters the folder of the socket through its group.
+Group=bedo-live
+RuntimeDirectory=bedo-live-db
+RuntimeDirectoryMode=0750
+Environment=LD_LIBRARY_PATH=/opt/bedo-live/pgsql/lib
+# When this server has no memory left, the database is the last to go. Its single sessions go before it.
+OOMScoreAdjust=-900
+Environment=PG_OOM_ADJUST_FILE=/proc/self/oom_score_adj PG_OOM_ADJUST_VALUE=0
+ExecStart=/opt/bedo-live/pgsql/bin/postgres -c config_file=/etc/bedo-live/postgresql.conf
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+KillSignal=SIGINT
+# After a loss of power it first brings its files in order. Nobody may stop it at that.
+TimeoutStartSec=infinity
+TimeoutStopSec=300
+Restart=always
+RestartSec=1
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=full
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+MemoryMax=8G
+
+[Install]
+WantedBy=multi-user.target

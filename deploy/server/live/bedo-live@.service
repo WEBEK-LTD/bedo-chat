@@ -1,0 +1,45 @@
+[Unit]
+Description=Bedo Family: the site's program (%i of 2)
+Requires=bedo-live.socket
+Wants=bedo-live-db.service network-online.target
+After=bedo-live.socket bedo-live-db.service network-online.target
+# The site's keys come here once, after a yes in the Admin Dashboard (bedo-live keys).
+ConditionPathExists=/etc/bedo-live/keys.json
+StartLimitIntervalSec=0
+
+[Service]
+User=bedo-live
+Group=bedo-live
+Sockets=bedo-live.socket
+RuntimeDirectory=bedo-live-%i
+EnvironmentFile=/etc/bedo-live/program.env
+Environment=BEDO_READY_FILE=/run/bedo-live-%i/ready
+ExecStart=/opt/bedo-live/current/node /opt/bedo-live/current/dist/server/main.js
+# Whoever starts one of the two waits here until it takes requests, and only then goes on to the other one.
+ExecStartPost=/opt/bedo-live/share/wait-until-ready /run/bedo-live-%i/ready
+Restart=always
+RestartSec=2
+# Something is wrong in its settings: starting again changes nothing about that.
+RestartPreventExitStatus=78
+TimeoutStartSec=90
+# It ends what it is doing first.
+TimeoutStopSec=40
+
+InaccessiblePaths=/etc/bedo-db -@COPIES@ -@DATA@ -/run/bedo-db
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+CPUQuota=400%
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

@@ -792,12 +792,12 @@ part_trial_eight() { # the same on release 8, where root also has a strict umask
   remember_copies
   script << 'END'
 cd /root/bedo-api/deploy/server/api
-cp install.sh /root/install.sh
-sed -i -E 's/^(NODE_SHA256=).{4}/\10000/' install.sh
+cp program.sh /root/program.sh
+sed -i -E 's/^(NODE_SHA256=).{4}/\10000/' program.sh
 END
   check 'something else in place of Node.js: refuses' says 'is not what it has to be. Nothing of it was used' install_api
   check 'and opened nothing of it' is "$(on ls -A /opt/bedo-api/node)" ''
-  on cp /root/install.sh /root/bedo-api/deploy/server/api/install.sh
+  on cp /root/program.sh /root/bedo-api/deploy/server/api/program.sh
   check 'the installer finishes, and the check finds nothing wrong' is "$(install_api 2>&1 | tee "$WORK/$PART.first" | grep -E 'PROBLEM|STOPPED|did not come|^Nothing in these lines')" 'Nothing in these lines is secret.'
   check 'nothing of the trial is left' no_trial_left
   play_the_tunnel
@@ -848,7 +848,7 @@ END
   check 'again: everything is here already' is "$(grep -c 'already here' <<< "$answer")" 3
   check 'the trial waits for the copy that is being taken' says 'A copy is being taken right now. The trial begins when it is done.' echo "$answer"
   check 'and begins with it' says "$(copies | sed 's/.* //'): 417 users" echo "$answer"
-  check 'this program and the one before it stay, and the Node.js that they need' is "$(on sh -c 'ls -A /opt/bedo-api/releases /opt/bedo-api/node | sort | grep . | tr "\n" " "')" "$(printf '%s\n' /opt/bedo-api/node: /opt/bedo-api/releases: 000000000001 "${release##*/}" "$(sed -n 's/^NODE=//p' "$HERE/../api/install.sh")" | sort | tr '\n' ' ')"
+  check 'this program and the one before it stay, and the Node.js that they need' is "$(on sh -c 'ls -A /opt/bedo-api/releases /opt/bedo-api/node | sort | grep . | tr "\n" " "')" "$(printf '%s\n' /opt/bedo-api/node: /opt/bedo-api/releases: 000000000001 "${release##*/}" "$(sed -n 's/^NODE=//p' "$HERE/../api/program.sh")" | sort | tr '\n' ' ')"
 
   # The server is restarted in the middle of a trial.
   play_the_tunnel

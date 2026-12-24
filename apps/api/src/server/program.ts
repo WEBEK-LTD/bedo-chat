@@ -26,6 +26,8 @@ export const FRONT_SITE_HEADER = 'x-bedo-site';
 export const FRONT_CLOUDFLARE_HEADER = 'x-bedo-cloudflare-visitor';
 /** On every answer to the front, with the state of this server: so it can tell it from an answer of something on the way (D-74). */
 export const PROGRAM_HEADER = 'x-bedo-program';
+/** On its answer about its health: which version of the program this is, and which one is the newest (D-76). */
+export const UPDATES_HEADER = 'x-bedo-updates';
 
 /**
  * D-76: whether this server is the one the site works with. `open`: its database is the live one. `moving`: the live
@@ -50,6 +52,8 @@ const KEEP_ALIVE_MS = 120_000;
 const LAST_WORK_MS = 20_000;
 /** While the site moves, the apps are told to come back after this long. */
 const MOVING_RETRY_SECONDS = 5;
+/** What the site asks when somebody wants to know how it finds this server (site-or-server.ts). */
+const HEALTH_PATH = `${API_PUBLIC_PATH}/health/live`;
 /** Where the app sends a message (messaging.controller.ts). */
 const SEND_PATH = /^\/api\/v1\/chats\/[^/]+\/messages$/;
 
@@ -59,6 +63,8 @@ export interface ProgramOptions {
   proof: string;
   /** Asked for every request (D-76). Without it the server is always the open one, as in the trial. */
   state?: () => ServerState;
+  /** What it says about its own version (state.ts: updatesIn). */
+  updates?: () => string | null;
   /** Requests that are not for the API (the trial's photos and files). They carry the proof too. */
   other?: (request: IncomingMessage, response: ServerResponse) => Promise<boolean>;
 }
@@ -128,7 +134,7 @@ function notNow(method: string | undefined, path: string): Response {
     : errorResponse(503, 'SERVICE_UNAVAILABLE', 'The service is temporarily unavailable.', MOVING_RETRY_SECONDS);
 }
 
-export function createProgram({ api, proof, other, state = () => 'open' }: ProgramOptions): Program {
+export function createProgram({ api, proof, other, updates = () => null, state = () => 'open' }: ProgramOptions): Program {
   const logger = new Logger('Server');
   const expected = Buffer.from(proof, 'utf8');
   /** Requests being answered, and work that goes on after its response. */
@@ -163,6 +169,10 @@ export function createProgram({ api, proof, other, state = () => 'open' }: Progr
     }
     const path = (request.url ?? '/').split('?', 1)[0]!;
     if (path !== API_PUBLIC_PATH && !path.startsWith(`${API_PUBLIC_PATH}/`) && (await other?.(request, outgoing))) return;
+    if (path === HEALTH_PATH) {
+      const said = updates();
+      if (said) outgoing.setHeader(UPDATES_HEADER, said);
+    }
     const { body, tooLarge } = await readBody(request);
     // Asked only now, when all of the request is here: what is carried out has begun before the state changes, and is
     // waited for by the one who changes it.

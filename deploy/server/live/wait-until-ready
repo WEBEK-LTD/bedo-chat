@@ -1,0 +1,7 @@
+#!/bin/bash
+# wait-until-ready <file>: waits until the program $MAINPID takes requests (systemd: bedo-live@.service). It writes its
+# number into the file then. When it ends before that, this fails.
+until [ "$(cat "$1" 2> /dev/null)" = "$MAINPID" ]; do
+  kill -0 "$MAINPID" 2> /dev/null || exit 1
+  sleep 0.1
+done
