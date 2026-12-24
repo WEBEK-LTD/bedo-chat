@@ -206,7 +206,7 @@ async function sameCounters(from: pg.ClientBase, to: pg.ClientBase): Promise<voi
 /**
  * Gives `to` everything that `from` has. Both are connections of the server's user that nothing else uses meanwhile, and
  * `to` has to be closed; `from` may be the database that the site works with. `numbered`: what `to` has came from `from`
- * too, and unless `from` still knows of it, nothing is written (bedo_move.numbers).
+ * too, and unless `from` still knows of it, nothing is written (bedo_move.numbers()).
  */
 export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase, numbered = false): Promise<Equality> {
   type Sum = { name: string; amount: number; sum: string | null };

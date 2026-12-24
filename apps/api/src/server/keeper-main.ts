@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { SiteDatabase, type SiteDatabaseOptions } from '@bedo/db';
@@ -66,9 +66,17 @@ async function main(): Promise<void> {
     siteWorks: async () => (await ask('/api/health/ready'))?.status === 200,
     async saveOwn() {
       const file = path.join(kept, `kept-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}.dump`);
+      const part = path.join(kept, 'part');
       await mkdir(kept, { recursive: true, mode: 0o700 });
-      await promisify(execFile)(process.env.BEDO_PG_DUMP ?? 'pg_dump', ['--format=custom', '--schema=app', '--schema=audit', '--schema=app_meta', `--file=${file}.part`, ownAddress]);
-      await rename(`${file}.part`, file);
+      try {
+        await promisify(execFile)(process.env.BEDO_PG_DUMP ?? 'pg_dump', ['--format=custom', '--schema=app', '--schema=audit', '--schema=app_meta', `--file=${part}`, ownAddress]);
+        await rename(part, file);
+      } finally {
+        await rm(part, { force: true }); // one that did not become whole takes no space
+      }
+      // It is on the disk before the old database's data takes the place of what is in it.
+      const folder = await open(kept);
+      await folder.sync().finally(() => folder.close());
       return file;
     },
     say,

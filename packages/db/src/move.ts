@@ -207,10 +207,10 @@ export class SiteDatabase {
 
   /**
    * Whether this one still knows that it gave what has this number. If not, it is not what it was: its disk was put back to
-   * an earlier time, and the other one has what came after that (bedo_move.numbers).
+   * an earlier time, and the other one has what came after that (bedo_move.numbers()).
    */
   async gave(number: string): Promise<boolean> {
-    return (await this.ask<{ known: boolean }>('select exists (select from bedo_move.numbers where number = $1) as known', [number])).known;
+    return (await this.ask<{ known: boolean }>('select $1 = any (bedo_move.numbers()) as known', [number])).known;
   }
 
   /** How many photos and files Supabase keeps, and their size: its record of them is beside the site's tables. null: there is none. */

@@ -433,6 +433,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
       expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
       expect([await has('own', 'the last words on the server'), await has('old', 'the last words on the server')]).toEqual([true, false]);
       expect(existsSync(diverged())).toBe(true);
+      writeFileSync(diverged(), ''); // its name alone counts
       const saved = vi.fn(async () => {
         expect(await has('own', 'the last words on the server')).toBe(true);
         return '/somewhere/kept.dump';

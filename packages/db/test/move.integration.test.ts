@@ -72,6 +72,8 @@ describe.runIf(enabled)('the move between two databases (real Postgres)', () => 
     ]);
     const { old, own } = await described(pair);
     expect(own).toEqual(old);
+    // A copy is accepted only when the site has nothing outside its own schemas: the move keeps nothing in a table.
+    expect(own).toContain('tables of the site in other schemas 0');
     expect(await settle(databases().old, databases().own)).toMatchObject({ open: { name: 'the server’s database' }, done: null });
 
     await work(pair.own);

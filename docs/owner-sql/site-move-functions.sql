@@ -1,9 +1,8 @@
 -- Bedo Family: what the move of the site between two databases needs in each of them (D-76).
 --
 -- Run it once in the Supabase SQL Editor, shortly before the site moves to the owner's server; the server's installer
--- runs the same file in the server's own database. It makes functions and one small table, in a schema of their own: no
--- table of the site is changed, nothing is closed, and the site does not notice. Running it again brings the functions up
--- to date.
+-- runs the same file in the server's own database. It only makes functions, in a schema of their own: no table is made or
+-- changed, nothing is closed, and the site does not notice. Running it again brings the functions up to date.
 --
 -- The site works with one of the two databases, and the other one is closed for it: the site's user bedo_api may do
 -- nothing there. The functions belong to the server's user bedo_copy (new-server-read-only-user.sql). It may write into a
@@ -41,7 +40,7 @@ create schema if not exists bedo_move;
 -- ready     it is closed, has everything that the other one has, and is about to be opened
 -- "turn" is the number of one move, and both databases are told it. A line that was cut can bring a statement long after
 -- the one who sent it has given up. Then the move with that number is over, and the statement does nothing.
--- "has" is the number of the last that this one got from the server's database: see bedo_move.numbers.
+-- "has" is the number of the last that this one got from the server's database: see numbers().
 create or replace function bedo_move.state(out state text, out turn uuid, out until timestamptz, out as_of timestamptz, out has uuid)
 language sql volatile set search_path = pg_catalog as $$
   select case when has_schema_privilege('bedo_api', 'app', 'usage')
@@ -62,8 +61,12 @@ $$;
 -- Everything that the server's database gives to the old one has a number. It is written here, in the one that gives, after
 -- all that belongs to it and before the other one has any of it. So a database that does not know the number of what the
 -- other one has is not what it was: its disk was put back to an earlier time, or lost what it had said is written. Then the
--- other one has what came after that time, and may not be written over.
-create table if not exists bedo_move.numbers (number uuid primary key);
+-- other one has what came after that time, and may not be written over. The numbers are the comment on this function. They
+-- are not in a table: no copy would have it, and so no copy would be accepted any more (deploy/server/compare.sql).
+create or replace function bedo_move.numbers() returns uuid[]
+language sql volatile set search_path = pg_catalog as $$
+  select coalesce(obj_description(to_regprocedure('bedo_move.numbers()'), 'pg_proc')::uuid[], '{}')
+$$;
 
 -- This database was read, for the other one, which has "last" from it until now. Only the two numbers matter that the other
 -- one can have from now on: nobody knows whether what comes next will arrive.
@@ -72,11 +75,10 @@ language plpgsql volatile security definer set search_path = pg_catalog as $$
 declare
   following constant uuid := gen_random_uuid();
 begin
-  if last is not null and not exists (select from bedo_move.numbers where number = last) then
+  if last is not null and last <> all (bedo_move.numbers()) then
     raise exception 'The other database has something that this one never had, so it stays as it is';
   end if;
-  delete from bedo_move.numbers where number is distinct from last;
-  insert into bedo_move.numbers (number) values (following);
+  execute format('comment on function bedo_move.numbers() is %L', array_remove(array[last, following], null));
   return following;
 end
 $$;
@@ -164,8 +166,7 @@ begin
   if now_is.state = 'open' then raise exception 'This database is open: the site works with it'; end if;
   if now_is.state not in ('closed', 'ready') or now_is.turn is distinct from ready.turn then raise exception 'This database does not wait for the move with this number'; end if;
   perform bedo_move.note(jsonb_build_object('state', 'ready', 'turn', turn, 'until', clock_timestamp() + make_interval(secs => seconds)));
-  delete from bedo_move.numbers;
-  insert into bedo_move.numbers (number) values (turn);
+  execute format('comment on function bedo_move.numbers() is %L', array[turn]);
 end
 $$;
 

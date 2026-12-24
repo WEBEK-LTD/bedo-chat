@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { type Equality, sameUpdates, settle, type SiteDatabase, transfer } from '@bedo/db';
 import { type KeeperReport, reportIn } from './report.js';
@@ -342,7 +342,7 @@ export class Keeper {
    * so all of it goes into a file before the old one's data takes its place.
    */
   private async keepWhatOnlyThisServerHas(): Promise<void> {
-    if (!read(this.options.diverged)) return;
+    if (!existsSync(this.options.diverged)) return;
     this.say(`The site went on with the old database. What was on this server is kept in ${await this.options.saveOwn()}`);
     rmSync(this.options.diverged, { force: true });
   }
@@ -419,11 +419,17 @@ export class Keeper {
     this.write(path.join(this.options.folder, 'report.json'), `${JSON.stringify(report)}\n`);
   }
 
-  /** The whole file, or the one before it. */
+  /** The whole file, or the one before it. It is on the disk before anything follows, also when the power fails then. */
   private write(file: string, text: string): void {
     try {
-      writeFileSync(`${file}.new`, text, { mode: 0o644 });
+      writeFileSync(`${file}.new`, text, { mode: 0o644, flush: true });
       renameSync(`${file}.new`, file);
+      const folder = openSync(path.dirname(file), 'r');
+      try {
+        fsyncSync(folder);
+      } finally {
+        closeSync(folder);
+      }
     } catch (error) {
       throw new FileError(`This server cannot write ${file}: ${words(error)}`, { cause: error });
     }
