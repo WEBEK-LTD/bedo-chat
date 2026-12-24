@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { type Equality, makeEqual, sameUpdates, settle, type SiteDatabase, transfer } from '@bedo/db';
+import { type Equality, sameUpdates, settle, type SiteDatabase, transfer } from '@bedo/db';
 import { type KeeperReport, reportIn } from './report.js';
 import { stateIn } from './state.js';
 
@@ -69,8 +69,16 @@ const MOST_ROUNDS = 5;
  */
 const MANY = 30;
 
+/** Nobody can open the old database by hand within 15 minutes of the last look (bedo_move.open()). */
+const SURELY_CLOSED_MS = 14 * 60_000;
+
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const words = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 500);
+
+/** This server cannot write down what it has to: its disk is full, or a folder is missing. Neither database is to blame. */
+class FileError extends Error {
+  override readonly name = 'FileError';
+}
 
 export class Keeper {
   private readonly say: (line: string) => void;
@@ -78,6 +86,8 @@ export class Keeper {
   private readonly patienceMs: number;
   private readonly restMs: number;
   private readonly restTimes: number;
+  /** What this run put right, for people. */
+  private found: string | null = null;
 
   constructor(private readonly options: KeeperOptions) {
     this.say = options.say ?? (() => undefined);
@@ -95,11 +105,6 @@ export class Keeper {
       this.report({ open: reportIn(this.options.folder)?.open ?? null, problem: words(error) });
       throw error;
     });
-    if (!open) {
-      const problem = 'Both databases are closed, and neither of them says that it has the newest data. Nothing was changed.';
-      this.report({ open: null, problem });
-      throw new Error(problem);
-    }
     if (!this.isRecent(open)) await this.update(open, open === old ? own : old);
   }
 
@@ -108,7 +113,6 @@ export class Keeper {
     const { old, own, compare } = this.options;
     const open = await this.where();
     if (open === own) throw new Error('The site works on this server already');
-    if (!open) throw new Error('It is not known which of the two databases has the newest data: bedo-live status');
     const says = await this.options.askSite();
     if (!says) throw new Error('The site does not say how it finds this server. Is its newest version online?');
     if (says.server === 'away') throw new Error(`The site does not reach this server${says.why ? `: ${says.why}` : ''}`);
@@ -117,6 +121,10 @@ export class Keeper {
     const lost = many.filter((one) => one?.server !== 'closed');
     if (lost.length > 0) throw new Error(`The site reached this server only ${MANY - lost.length} of ${MANY} times: ${lost.find((one) => one?.why)?.why ?? 'it did not answer in time'}`);
     this.say(`  The site finds this server, ${MANY} times out of ${MANY}`);
+    await old.rehearse().catch((error: unknown) => {
+      throw new Error(`${old.name} does not let this server do what a move needs: ${words(error)}`, { cause: error });
+    });
+    this.say(`  ${old.name} can be closed, written into and opened again: that was tried, and taken back`);
     await this.update(old, own);
     const [one, other] = await Promise.all([old.describe(compare), own.describe(compare)]);
     // People go on writing, so the rows are not compared before the site stands still.
@@ -153,7 +161,9 @@ export class Keeper {
     const last = reportIn(this.options.folder);
     if (last?.open !== where || last.problem || !last.asOf) return false;
     const rest = Math.max(this.restTimes * (last.milliseconds ?? 0), where === 'old' ? this.restMs : 0);
-    if (Date.now() - Date.parse(last.asOf) >= rest) return false;
+    const age = Date.now() - Date.parse(last.asOf);
+    // Before zero: the clock was ahead then, and somebody has put it right.
+    if (age < 0 || age >= rest) return false;
     this.report({ open: where, problem: null });
     return true;
   }
@@ -166,7 +176,7 @@ export class Keeper {
   private async equalize(from: SiteDatabase, to: SiteDatabase): Promise<Equality> {
     const updates = await sameUpdates(await from.connection(), await to.connection(), this.options.migrations);
     if (updates.length > 0) this.say(`  ${to.name} got ${updates.length === 1 ? 'the update' : 'the updates'} ${updates.join(', ')}`);
-    return makeEqual(await from.connection(), await to.connection());
+    return from.giveTo(to);
   }
 
   private async updateAndSay(open: SiteDatabase, other: SiteDatabase): Promise<void> {
@@ -220,11 +230,8 @@ export class Keeper {
     throw new Error(`NOT moved: the site did not answer through this server. It is back at ${from.name}, with everything that was written meanwhile.`);
   }
 
-  /**
-   * Which database the site works with, after a move that was cut off was brought to its end or undone. Tells the program.
-   * null: both are closed, and nothing says which one has the newest data.
-   */
-  private async where(): Promise<SiteDatabase | null> {
+  /** Which database the site works with, after a move that was cut off was brought to its end or undone. Tells the program. */
+  private async where(): Promise<SiteDatabase> {
     try {
       return await this.askBoth();
     } catch (error) {
@@ -232,50 +239,70 @@ export class Keeper {
     }
   }
 
-  private async askBoth(): Promise<SiteDatabase | null> {
+  private async askBoth(): Promise<SiteDatabase> {
     const { old, own } = this.options;
-    const [first, second] = await Promise.all([old.stand(), own.stand()]);
-    // Before the server's own one is closed: whoever comes next has to know, also when this run ends here.
-    if (first.state === 'open' && second.state === 'open') writeFileSync(this.options.diverged, `${new Date().toISOString()}\n`);
-    const { open, done } = await settle(old, own);
-    if (done) this.say(`Found: ${done}`);
+    const { open, done } = await settle(old, own, () => this.givesWay());
+    if (done) {
+      this.say(`Found: ${done}`);
+      this.found = done;
+    }
     this.state(open === own ? 'open' : 'closed');
     return open;
   }
 
   /**
-   * The old database does not answer. The site goes on with the one on this server if that is open and nobody has opened
-   * the old one meanwhile: after a time in which this server was gone, only the site can say that.
+   * The database on this server is about to be closed, and may have something that the old one has not got. Whoever comes
+   * next has to know, also when this run ends here: see keepWhatOnlyThisServerHas().
    */
-  private async withoutTheOldOne(error: unknown): Promise<SiteDatabase | null> {
+  private givesWay(): void {
+    this.state('closed');
+    this.write(this.options.diverged, `${new Date().toISOString()}\n`);
+  }
+
+  /**
+   * The old database does not answer. The site goes on with the one on this server if nobody has opened the old one
+   * meanwhile. After a time in which this server was gone or cut off, only the site can say that.
+   */
+  private async withoutTheOldOne(error: unknown): Promise<SiteDatabase> {
+    // Nothing about the databases went wrong then.
+    if (error instanceof FileError) throw error;
     const { old, own } = this.options;
     await old.abandon();
-    const { state } = await own.stand();
-    if (state !== 'open') {
+    const { state, turn } = await own.stand();
+    if (state !== 'open' && state !== 'closing') {
       // In the middle of a move the site may open the old one by itself, once it hears that nobody answers here.
       this.state('closed');
       throw error;
     }
-    if (this.programSays() === 'open') return own;
+    const wasOpen = this.programSays() === 'open';
     const last = Date.now() + this.patienceMs;
-    for (;;) {
+    for (let sure = this.sawTheOldOne() && (wasOpen || state === 'closing'); !sure; ) {
       const says = await this.options.askSite();
-      if (says?.site === 'closed') break;
       if (says?.site === 'open') {
         this.state('closed');
         throw new Error(`The site works with the old database, which does not answer here: ${words(error)}`);
       }
-      if (Date.now() > last) break;
+      sure = says?.site === 'closed' || Date.now() > last;
+      if (sure) break;
       await pause(Math.min(5_000, this.patienceMs / 10));
       try {
         return await this.askBoth();
-      } catch {
+      } catch (again) {
+        if (again instanceof FileError) throw again;
         await old.abandon();
       }
     }
-    this.say(`The old database does not answer, and the site goes on with ${own.name}`);
+    // It was closed for the way back, and the old one has not heard that it is ready. So nothing opens that one.
+    if (state === 'closing') await own.goOn(turn!);
+    if (!wasOpen) this.say(`The old database does not answer, and the site goes on with ${own.name}`);
     this.state('open');
     return own;
+  }
+
+  /** So short a time ago that it is still closed. */
+  private sawTheOldOne(): boolean {
+    const last = reportIn(this.options.folder);
+    return last?.open === 'server' && last.asOf !== null && Math.abs(Date.now() - Date.parse(last.asOf)) < SURELY_CLOSED_MS;
   }
 
   /** After a step of a move failed: asks until both databases have said how they are. */
@@ -322,11 +349,12 @@ export class Keeper {
 
   /** The site answers for one who asks it from outside, with the database that it has to work with now. */
   private async siteIsThere(to: SiteDatabase): Promise<boolean> {
-    const wanted: SiteSays = to === this.options.own ? { site: 'closed', server: 'open' } : { site: 'open', server: 'closed' };
+    // Whether the site reaches the one that it does not work with is of no importance: that can be why it moved.
+    const isRight = ({ site, server }: SiteSays) => (to === this.options.own ? site !== 'open' && server === 'open' : site === 'open' && server !== 'open');
     const last = Date.now() + Math.min(this.patienceMs, 60_000);
     for (;;) {
       const [says, works] = await Promise.all([this.options.askSite(), this.options.siteWorks()]);
-      if (works && says?.site === wanted.site && says.server === wanted.server) return true;
+      if (works && says && isRight(says)) return true;
       if (Date.now() > last) return false;
       await pause(Math.min(1_000, this.patienceMs / 10));
     }
@@ -362,18 +390,20 @@ export class Keeper {
   }
 
   private state(word: 'open' | 'closed'): void {
-    if (this.programSays() !== word || read(path.join(this.options.folder, 'state')) !== word) this.write('state', `${word}\n`);
+    const file = path.join(this.options.folder, 'state');
+    if (this.programSays() !== word || read(file) !== word) this.write(file, `${word}\n`);
   }
 
   /** Until the site may open its own database again. */
   private moving(): void {
-    this.write('state', `moving ${Math.floor(Date.now() / 1000) + this.seconds}\n`);
+    this.write(path.join(this.options.folder, 'state'), `moving ${Math.floor(Date.now() / 1000) + this.seconds}\n`);
   }
 
   private report(now: Partial<KeeperReport> & Pick<KeeperReport, 'open' | 'problem'>): void {
     const at = new Date().toISOString();
     const before = reportIn(this.options.folder);
     const same = before?.open === now.open ? before : null;
+    const found = this.found ? { at, what: this.found } : (before?.found ?? null);
     const report: KeeperReport = {
       asOf: same?.asOf ?? null,
       rows: same?.rows ?? null,
@@ -383,16 +413,20 @@ export class Keeper {
       ...now,
       since: now.problem ? (same?.since ?? at) : null,
       freeBytes: freeSpace(path.dirname(this.options.diverged)),
+      found,
       at,
     };
-    this.write('report.json', `${JSON.stringify(report)}\n`);
+    this.write(path.join(this.options.folder, 'report.json'), `${JSON.stringify(report)}\n`);
   }
 
   /** The whole file, or the one before it. */
-  private write(name: string, text: string): void {
-    const file = path.join(this.options.folder, name);
-    writeFileSync(`${file}.new`, text, { mode: 0o644 });
-    renameSync(`${file}.new`, file);
+  private write(file: string, text: string): void {
+    try {
+      writeFileSync(`${file}.new`, text, { mode: 0o644 });
+      renameSync(`${file}.new`, file);
+    } catch (error) {
+      throw new FileError(`This server cannot write ${file}: ${words(error)}`, { cause: error });
+    }
   }
 }
 

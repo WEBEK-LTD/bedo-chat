@@ -207,7 +207,7 @@ describe.runIf(enabled)('two databases of the site are made equal (real Postgres
       await expect(equal()).rejects.toThrow('This database is open: only the site writes into it');
       expect((await described(pair)).own).toEqual(before);
     } finally {
-      await pair.own.owner.query('select bedo_move.close(60)');
+      await pair.own.owner.query('select bedo_move.close(60, gen_random_uuid())');
       await pair.own.owner.query('select bedo_move.stay_closed()');
     }
     await equal();

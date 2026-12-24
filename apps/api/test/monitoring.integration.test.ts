@@ -147,7 +147,7 @@ describe('Phase 14.5 site monitoring (real Postgres, runtime role)', () => {
     const found = (more: Partial<KeeperReport> = {}) =>
       writeFileSync(
         path.join(folder, 'report.json'),
-        JSON.stringify({ open: 'server', asOf: ago(1), rows: 9, milliseconds: 900, problem: null, since: null, files: 3, fileBytes: 9, freeBytes: 200 * 1024 ** 3, at: ago(0), ...more } satisfies KeeperReport),
+        JSON.stringify({ open: 'server', asOf: ago(1), rows: 9, milliseconds: 900, problem: null, since: null, files: 3, fileBytes: 9, freeBytes: 200 * 1024 ** 3, found: null, at: ago(0), ...more } satisfies KeeperReport),
       );
     const server = async () => (await moderator.get('/v1/admin/monitoring')).body.server;
     /** What the Super Admins hear when the minute call finds this. */
@@ -178,6 +178,9 @@ describe('Phase 14.5 site monitoring (real Postgres, runtime role)', () => {
       expect(await server()).toEqual({ reserve: { asOf, late: false, problem: null }, space: { freeBytes: 200 * 1024 ** 3, low: false } });
       found({ asOf: ago(20), problem: 'the old database does not answer', since: ago(19), freeBytes: 3 * 1024 ** 3 });
       expect(await server()).toMatchObject({ reserve: { late: true, problem: 'the old database does not answer' }, space: { low: true } });
+      // The clock was ahead, and somebody has put it right.
+      found({ asOf: ago(-90) });
+      expect((await server()).reserve).toMatchObject({ late: true });
       // It never got anything since the server started.
       found({ asOf: null, problem: 'the old database does not answer', since: ago(16) });
       expect((await server()).reserve).toEqual({ asOf: null, late: true, problem: 'the old database does not answer' });
@@ -192,6 +195,7 @@ describe('Phase 14.5 site monitoring (real Postgres, runtime role)', () => {
       // The next day it is told again.
       await query(ctx.ownerUrl, "update app.ephemeral set expires_at = now() where key = 'monitoring:reserve'");
       expect(await hears({ asOf: ago(24 * 60 + 61) })).toHaveLength(1);
+      expect(await hears({ asOf: ago(-61) })).toEqual([]);
       expect(await hears({})).toEqual(['Bedo Family: the reserve database has everything again.']);
       expect(await hears({})).toEqual([]);
       // Before the move the database on the server is the one that waits, and nobody has to do anything.

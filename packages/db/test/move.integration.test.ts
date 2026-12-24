@@ -3,7 +3,7 @@ import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { isDatabaseClosed } from '../src/index.js';
 import { settle, type SiteDatabase, transfer } from '../src/move.js';
-import { contentOf, createSitePair, described, fill, type SideOfPair, type SitePair } from './site-pair.js';
+import { contentOf, createSitePair, described, fill, imageOf, type SideOfPair, type SitePair } from './site-pair.js';
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
 
@@ -89,7 +89,9 @@ describe.runIf(enabled)('the move between two databases (real Postgres)', () => 
   it('begins only where the site is, and not in the middle of another move', async () => {
     await expect(move('own')).rejects.toThrow('The site does not work with the server’s database');
     const { old, own } = databases();
-    await own.ready(randomUUID(), 60);
+    const turn = randomUUID();
+    await own.expect(turn);
+    await own.ready(turn, 60);
     await expect(move('old')).rejects.toThrow('An earlier move was not brought to its end: the server’s database is ready');
     expect(await settle(old, own)).toMatchObject({ open: { name: 'the old database' }, done: expect.stringContaining('is over') });
     expect(await openOnes()).toEqual(['old']);
@@ -121,6 +123,7 @@ describe.runIf(enabled)('the move between two databases (real Postgres)', () => 
       expect(await abandoned()).toBe(true);
       expect(await openOnes()).toEqual(['old']);
       // The server is back, and wants to go on where it was.
+      await own.expect(turn);
       await own.ready(turn, 60);
       expect(await old.confirm(turn)).toBe(false);
       expect(await settle(old, own)).toMatchObject({ open: { name: 'the old database' } });
@@ -130,22 +133,176 @@ describe.runIf(enabled)('the move between two databases (real Postgres)', () => 
     }
   });
 
+  it('does nothing that belongs to another move, however late it is told', async () => {
+    const { old, own } = databases();
+    const first = await old.close(60);
+    await own.expect(first);
+    expect(await settle(old, own)).toMatchObject({ open: { name: 'the old database' }, done: expect.stringContaining('undone') });
+    // The line was cut, and what was sent before that arrives now.
+    const late = 'does not wait for the move with this number';
+    await expect(own.ready(first, 60)).rejects.toThrow(late);
+    await expect(own.goOn(first)).rejects.toThrow('the server’s database was not opened: it is not as this move left it');
+    await expect(old.give(first)).rejects.toThrow('This database does not give anything away with this number: it is open');
+    expect(await old.confirm(first)).toBe(false);
+    expect(await openOnes()).toEqual(['old']);
+
+    // Also in the middle of the next one.
+    const second = randomUUID();
+    await own.expect(second);
+    await old.close(60, second);
+    await expect(own.ready(first, 60)).rejects.toThrow(late);
+    await expect(old.give(first)).rejects.toThrow('it is closing');
+    await expect(old.goOn(first)).rejects.toThrow('was not opened');
+    expect(await old.confirm(first)).toBe(false);
+    await old.give(second);
+    await own.ready(second, 60);
+    await expect(own.goOn(first)).rejects.toThrow('was not opened');
+    expect([(await old.stand()).state, (await own.stand()).state]).toEqual(['given', 'ready']);
+    // Everything had arrived, so this one comes to its end.
+    expect(await settle(old, own)).toMatchObject({ open: { name: 'the server’s database' }, done: expect.stringContaining('came to its end') });
+    expect(await openOnes()).toEqual(['own']);
+    await move('own');
+    expect(await openOnes()).toEqual(['old']);
+  });
+
   it('keeps the old one when somebody opened it by hand while the site was on the server', async () => {
     await move('old');
     await expect(pair.old.owner.query('select bedo_move.open()')).rejects.toThrow('To bring the site back: bedo-live back, on the server.');
     await pair.old.owner.query('select bedo_move.open(true)');
     expect(await openOnes()).toEqual(['old', 'own']);
-    expect(await settle(databases().old, databases().own)).toMatchObject({ open: { name: 'the old database' }, done: 'both were open, and the server’s database was closed' });
+    const { old, own } = databases();
+    await expect(settle(old, own, () => { throw new Error('the disk is full'); })).rejects.toThrow('the disk is full'); // prettier-ignore
+    expect(await openOnes()).toEqual(['old', 'own']);
+    let told = 0;
+    const givesWay = () => void (told += 1);
+    expect(await settle(old, own, givesWay)).toMatchObject({ open: { name: 'the old database' }, done: 'both were open, and the server’s database was closed' });
     expect(await openOnes()).toEqual(['old']);
+    expect(told).toBe(1);
+
+    // Or while it was on its way back, and what was written on the server last has not arrived yet.
+    await move('old');
+    for (const gave of [false, true]) {
+      const turn = randomUUID();
+      await old.expect(turn);
+      await own.close(60, turn);
+      if (gave) await own.give(turn);
+      await pair.old.owner.query('select bedo_move.open(true)');
+      expect(await settle(old, own, givesWay)).toMatchObject({ open: { name: 'the old database' } });
+      expect([await openOnes(), told]).toEqual([['old'], gave ? 3 : 2]);
+      if (!gave) await move('old');
+    }
+    // Before the move the one on the server has nothing of its own.
+    const turn = randomUUID();
+    await own.expect(turn);
+    await own.ready(turn, 60);
+    expect(await settle(old, own, givesWay)).toMatchObject({ open: { name: 'the old database' } });
+    expect([await openOnes(), told]).toEqual([['old'], 3]);
   });
 
-  it('opens neither when nothing says which one has the newest data', async () => {
+  it('goes on with the old one when the server comes back with its disk of an earlier time', async () => {
     const { old, own } = databases();
-    const turn = await old.close(60);
+    await move('old');
+    let told = 0;
+    const lookAgain = () => settle(old, own, () => void (told += 1));
+    await work(pair.own);
+    await own.giveTo(old);
+    expect(await lookAgain()).toMatchObject({ open: { name: 'the server’s database' }, done: null });
+
+    // What only the server had is gone with its disk, and nobody can say more than that.
+    let putBack = await imageOf(pair.own);
+    await work(pair.own);
+    await putBack();
+    expect(await lookAgain()).toMatchObject({ open: { name: 'the server’s database' }, done: null });
+    expect(told).toBe(0);
+
+    // The image can also be from the stop of a way back that was undone.
+    for (const state of ['open', 'closing', 'given'] as const) {
+      const turn = randomUUID();
+      if (state !== 'open') await own.close(60, turn);
+      if (state === 'given') await own.give(turn);
+      putBack = await imageOf(pair.own);
+      if (state !== 'open') await own.goOn(turn);
+      await work(pair.own);
+      await own.giveTo(old);
+      const newest = await contentOf(pair.old);
+      await putBack();
+      if (state === 'open') {
+        // It goes on by itself, and does as much as it has forgotten.
+        await work(pair.own);
+        await expect(own.giveTo(old)).rejects.toThrow('The other database has something that this one never had, so it stays as it is');
+      }
+      expect(await lookAgain()).toMatchObject({
+        open: { name: 'the old database' },
+        done: 'the server’s database came back as it was at an earlier time, and the old database has what came after that: the site works with the old database',
+      });
+      expect(await openOnes()).toEqual(['old']);
+      expect(await contentOf(pair.old)).toBe(newest);
+      await move('old');
+    }
+    expect(told).toBe(3);
+    await move('own');
+  });
+
+  it('tries at the open one whether everything may be done that a move needs, and leaves no trace', async () => {
+    const { old, own } = databases();
+    const site = new pg.Client({ connectionString: pair.old.apiUrl });
+    await site.connect();
+    const before = [await contentOf(pair.old), await old.stand()];
+    let answers = 0;
+    let over = false;
+    const people = (async () => {
+      while (!over) answers += (await site.query('select 1 from app.access_settings')).rowCount!;
+    })();
+    await old.rehearse();
+    over = true;
+    await people;
+    await site.end();
+    expect(answers).toBeGreaterThan(0);
+    expect([await contentOf(pair.old), await old.stand()]).toEqual(before);
+    expect(await openOnes()).toEqual(['old']);
+
+    // A step that is not possible there.
+    await pair.old.owner.query('alter function bedo_move.begin_writing() rename to not_here');
+    try {
+      await expect(old.rehearse()).rejects.toThrow('bedo_move.begin_writing() does not exist');
+    } finally {
+      await pair.old.owner.query('alter function bedo_move.not_here() rename to begin_writing');
+    }
+    expect(await old.stand()).toEqual(before[1]);
+    await expect(own.rehearse()).rejects.toThrow('This database is closed already');
+    await old.rehearse();
+  });
+
+  it('goes on with the old one when both are closed and no move is at work, unless another server has the site', async () => {
+    const { old, own } = databases();
+    const lookAgain = () => settle(old, own, () => expect.fail('nothing is only on the server'));
+    const done = 'both were closed, and the site did not work with the server’s database: it goes on with the old database';
+    const upToDate = (ago: string) => pair.old.owner.query("select bedo_move.note(jsonb_build_object('state', 'closed', 'as_of', now() - $1::interval))", [ago]);
+
+    // The server's disk is from the middle of the move.
+    const turn = randomUUID();
+    await own.expect(turn);
+    await old.close(60, turn);
     expect(await old.confirm(turn)).toBe(true);
-    expect(await settle(old, own)).toEqual({ open: null, done: null });
+    expect(await lookAgain()).toMatchObject({ open: { name: 'the old database' }, done });
+    expect(await openOnes()).toEqual(['old']);
+
+    // It is from before the move, or it is another server.
+    await old.confirm(await old.close(60));
+    await upToDate('14 minutes');
+    await expect(lookAgain()).rejects.toThrow('Both databases are closed, and another server may be at work: the old database was brought up to date less than 15 minutes ago.');
     expect(await openOnes()).toEqual([]);
-    await pair.old.owner.query('select bedo_move.open(true)');
+    await upToDate('16 minutes');
+    expect(await lookAgain()).toMatchObject({ open: { name: 'the old database' }, done });
+    expect(await openOnes()).toEqual(['old']);
+
+    // The old one had everything already when the server came back with a disk from before that.
+    await old.confirm(await old.close(60));
+    const back = randomUUID();
+    await old.expect(back);
+    await old.ready(back, 60);
+    expect(await lookAgain()).toMatchObject({ open: { name: 'the old database' }, done });
+    expect(await openOnes()).toEqual(['old']);
   });
 
   it('loses nothing that the site was told is written, and writes nothing twice, while people go on writing', async () => {

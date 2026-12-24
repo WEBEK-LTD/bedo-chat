@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
 import pg from 'pg';
 import { type Equality, makeEqual, MOVE_SESSION, sameStructure } from './equal.js';
@@ -9,21 +10,23 @@ import { type Equality, makeEqual, MOVE_SESSION, sameStructure } from './equal.j
  *
  *   1. the one is closed for a time, and what the site has open there is ended
  *   2. the other gets everything that is different, and both are described and compared
- *   3. the other is marked as ready, the one is closed for good, the other is opened
+ *   3. the one says that it gave everything, the other is marked as ready, the one is closed for good, the other is opened
  *
  * Both are never open at the same time, and as long as neither is, nothing is written in either of them.
  */
 
-export type DatabaseState = 'open' | 'closing' | 'closed' | 'ready';
+export type DatabaseState = 'open' | 'closing' | 'given' | 'closed' | 'ready';
 
 export interface DatabaseStand {
   state: DatabaseState;
   /** The number of the move that it says this about. */
   turn: string | null;
-  /** closing, ready: after this moment the site may open it by itself, when the server is lost. */
+  /** closing, given, ready: after this moment the site may open it by itself, when the server is lost. */
   until: Date | null;
   /** closed: up to when it has what was written into the other one. */
   asOf: Date | null;
+  /** The number of the last that it got from the server's database: gave(). */
+  has: string | null;
 }
 
 /** How long the sessions of the site may take to end. */
@@ -42,6 +45,16 @@ const cutOff = (client: pg.Client) => (client as unknown as { connection: { stre
 const isRefusal = (error: unknown): boolean =>
   error instanceof pg.DatabaseError && (error.code?.startsWith('28') === true || /authentication|password|tenant|circuit/i.test(error.message));
 
+export interface SiteDatabaseOptions {
+  /** It is the one on the server, whose disk can be put back to an earlier day: what it gives has a number. See gave(). */
+  onServer?: boolean;
+  /**
+   * A file that is touched when a sign-in was refused. Supabase counts these and shuts an address out that goes on trying,
+   * so whoever comes next waits.
+   */
+  refused?: string;
+}
+
 /** One of the site's two databases, as the server's user sees it. */
 export class SiteDatabase {
   private client: Promise<pg.Client> | null = null;
@@ -50,15 +63,12 @@ export class SiteDatabase {
     /** What people call it. */
     readonly name: string,
     private readonly config: pg.ClientConfig,
-    /**
-     * A file that is touched when a sign-in was refused. Supabase counts these and shuts an address out that goes on
-     * trying, so whoever comes next waits.
-     */
-    private readonly refused?: string,
+    private readonly options: SiteDatabaseOptions = {},
   ) {}
 
   private waitAfterRefusal(): void {
-    const at = this.refused ? statSync(this.refused, { throwIfNoEntry: false })?.mtimeMs : undefined;
+    const { refused } = this.options;
+    const at = refused ? statSync(refused, { throwIfNoEntry: false })?.mtimeMs : undefined;
     if (at !== undefined && Math.abs(Date.now() - at) < REFUSED_MS) {
       throw new Error(`${this.name} refused this server a moment ago; the next try is possible after ${new Date(at + REFUSED_MS).toISOString().slice(11, 16)} UTC`);
     }
@@ -80,7 +90,7 @@ export class SiteDatabase {
         await client.query(`${MOVE_SESSION}; set default_transaction_read_only = off`);
         return client;
       } catch (error) {
-        if (this.refused && isRefusal(error)) writeFileSync(this.refused, `${new Date().toISOString()}\n`);
+        if (this.options.refused && isRefusal(error)) writeFileSync(this.options.refused, `${new Date().toISOString()}\n`);
         await client.end().catch(() => undefined);
         throw error;
       }
@@ -120,16 +130,21 @@ export class SiteDatabase {
   }
 
   async stand(): Promise<DatabaseStand> {
-    return this.ask<DatabaseStand & pg.QueryResultRow>('select state, turn, until, as_of as "asOf" from bedo_move.state()').catch((error: unknown) => {
+    return this.ask<DatabaseStand & pg.QueryResultRow>('select state, turn, until, as_of as "asOf", has from bedo_move.state()').catch((error: unknown) => {
       // No such schema, no such function.
       const missing = error instanceof pg.DatabaseError && (error.code === '3F000' || error.code === '42883');
       throw missing ? new Error(`${this.name} does not have the functions for the move yet (docs/owner-sql/site-move-functions.sql)`, { cause: error }) : error;
     });
   }
 
-  /** Closes it for the site and gives the number of this move. The site's sessions go on until endSessions(). */
-  async close(seconds: number): Promise<string> {
-    return (await this.ask<{ turn: string }>('select bedo_move.close($1) as turn', [seconds])).turn;
+  /** The site is about to move here. Only the move with this number can say ready(). */
+  async expect(turn: string): Promise<void> {
+    await this.ask('select bedo_move.expect($1)', [turn]);
+  }
+
+  /** Closes it for the site, for the move with this number. The site's sessions go on until endSessions(). */
+  async close(seconds: number, turn: string = randomUUID()): Promise<string> {
+    return (await this.ask<{ turn: string }>('select bedo_move.close($1, $2) as turn', [seconds, turn])).turn;
   }
 
   async endSessions(): Promise<void> {
@@ -138,6 +153,11 @@ export class SiteDatabase {
       if (Date.now() > last) throw new Error(`Sessions of the site do not end in ${this.name}`);
       await pause(200);
     }
+  }
+
+  /** From now on the other one has to be asked before this one can be opened again. */
+  async give(turn: string): Promise<void> {
+    await this.ask('select bedo_move.give($1)', [turn]);
   }
 
   async ready(turn: string, seconds: number): Promise<void> {
@@ -153,8 +173,44 @@ export class SiteDatabase {
     await this.ask('select bedo_move.stay_closed()');
   }
 
-  async open(): Promise<void> {
-    await this.ask('select bedo_move.open(true)');
+  /** The site works with it from now on, if this move is not over yet for it. */
+  async goOn(turn: string): Promise<void> {
+    const { open } = await this.ask<{ open: boolean }>('select bedo_move.go_on($1) as open', [turn]);
+    if (!open) throw new Error(`${this.name} was not opened: it is not as this move left it`);
+  }
+
+  /** Whatever it says about itself; or, not `anyway`, only if no server has brought it up to date in the last 15 minutes. */
+  async open(anyway = true): Promise<void> {
+    await this.ask('select bedo_move.open($1)', [anyway]);
+  }
+
+  /**
+   * Does in the open database what a move does to it, in a transaction that is taken back, so that the site does not
+   * notice. At Supabase nobody has all rights, and what is missing would show only in the middle of a move, or after it.
+   */
+  async rehearse(): Promise<void> {
+    const client = await this.connection();
+    try {
+      await client.query('begin');
+      await client.query('select bedo_move.close(30, gen_random_uuid())');
+      await client.query("select bedo_move.clear(one, 1, '{}'), bedo_move.add(one, '{}') from (select 'app.access_settings'::regclass) t(one)");
+      await client.query('select bedo_move.open(true)');
+    } finally {
+      await client.query('rollback').catch(() => undefined);
+    }
+  }
+
+  /** Gives the other one, which is closed, everything that this one has. */
+  async giveTo(other: SiteDatabase): Promise<Equality> {
+    return makeEqual(await this.connection(), await other.connection(), this.options.onServer);
+  }
+
+  /**
+   * Whether this one still knows that it gave what has this number. If not, it is not what it was: its disk was put back to
+   * an earlier time, and the other one has what came after that (bedo_move.numbers).
+   */
+  async gave(number: string): Promise<boolean> {
+    return (await this.ask<{ known: boolean }>('select exists (select from bedo_move.numbers where number = $1) as known', [number])).known;
   }
 
   /** How many photos and files Supabase keeps, and their size: its record of them is beside the site's tables. null: there is none. */
@@ -191,11 +247,13 @@ export async function transfer(from: SiteDatabase, to: SiteDatabase, { compare, 
   if (source.state !== 'open') throw new Error(`The site does not work with ${from.name}`);
   if (target.state !== 'closed') throw new Error(`An earlier move was not brought to its end: ${to.name} is ${target.state}`);
 
-  const turn = await from.close(seconds);
+  const turn = randomUUID();
+  await to.expect(turn);
+  await from.close(seconds, turn);
   say(`${from.name} is closed for the site`);
   await from.endSessions();
 
-  const equality = await makeEqual(await from.connection(), await to.connection());
+  const equality = await from.giveTo(to);
   say(`${to.name} has everything: ${equality.rows} rows, ${equality.changes.reduce((sum, { added }) => sum + added, 0)} of them were new or changed`);
   await sameStructure(await to.connection(), await from.connection());
   const [one, other] = await Promise.all([from.describe(compare), to.describe(compare)]);
@@ -203,36 +261,53 @@ export async function transfer(from: SiteDatabase, to: SiteDatabase, { compare, 
   if (differences.length > 0 || one.length === 0) throw new Error(`The two databases are not the same: ${differences.slice(0, 6).join('; ') || 'nothing was described'}`);
   say('Both are the same, value for value');
 
+  await from.give(turn);
   await to.ready(turn, seconds);
   if (!(await from.confirm(turn))) throw new Error(`${from.name} was opened again meanwhile`);
-  await to.open();
+  await to.goOn(turn);
   say(`The site works with ${to.name}`);
   return equality;
 }
 
 export interface Settled {
-  /** The database that the site works with. null: both are closed, and nothing says which one has the newest data. */
-  open: SiteDatabase | null;
+  /** The database that the site works with. */
+  open: SiteDatabase;
   /** What had to be done, if anything. */
   done: string | null;
 }
 
+/** It is closed for a move that may still be undone. */
+const isLeaving = ({ state }: DatabaseStand): boolean => state === 'closing' || state === 'given';
+
 /**
  * Says which of the two databases the site works with. When a move was cut off, it is brought to its end if everything
  * had arrived in the other database, and undone if not. When both are open, because somebody opened the old one by hand,
- * the old one stays.
+ * the old one stays. When the server was put back to an earlier time, the old one goes on, which has what came after that.
+ *
+ * `givesWay` is called before the one on the server is closed although it may have something that the old one has not got.
+ * If that fails, everything stays as it is.
  */
-export async function settle(old: SiteDatabase, own: SiteDatabase): Promise<Settled> {
+export async function settle(old: SiteDatabase, own: SiteDatabase, givesWay: () => void = () => undefined): Promise<Settled> {
   const [first, second] = await Promise.all([old.stand(), own.stand()]);
 
   if (first.state === 'open') {
     if (second.state === 'closed') return { open: old, done: null };
+    // On the way back too: whoever opened the old one did not wait for what was written on the server last.
+    if (second.state !== 'ready') givesWay();
     if (second.state === 'open') {
       await own.close(30);
       await own.endSessions();
     }
     await own.stayClosed();
     return { open: old, done: second.state === 'open' ? `both were open, and ${own.name} was closed` : `a move that was cut off is over: the site works with ${old.name}` };
+  }
+  if (second.state !== 'closed' && first.has && !(await own.gave(first.has))) {
+    givesWay();
+    if (second.state === 'open') await own.close(60);
+    await own.endSessions();
+    await old.open();
+    await own.stayClosed();
+    return { open: old, done: `${own.name} came back as it was at an earlier time, and ${old.name} has what came after that: the site works with ${old.name}` };
   }
   if (second.state === 'open') {
     if (first.state === 'closed') return { open: own, done: null };
@@ -245,7 +320,7 @@ export async function settle(old: SiteDatabase, own: SiteDatabase): Promise<Sett
     [old, first, own, second],
   ] as const) {
     if (stand.state === 'ready' && stand.turn === otherStand.turn && (await other.confirm(stand.turn!))) {
-      await ready.open();
+      await ready.goOn(stand.turn!);
       return { open: ready, done: `a move that was cut off came to its end: the site works with ${ready.name}` };
     }
   }
@@ -253,11 +328,21 @@ export async function settle(old: SiteDatabase, own: SiteDatabase): Promise<Sett
     [old, first, own, second],
     [own, second, old, first],
   ] as const) {
-    if (stand.state === 'closing') {
-      if (otherStand.state !== 'closed') await other.stayClosed();
-      await closing.open();
+    if (isLeaving(stand)) {
+      // It has to forget this move first. What was sent to it can still be on its way.
+      if (otherStand.state !== 'closed' || otherStand.turn === stand.turn) await other.stayClosed();
+      await closing.goOn(stand.turn!);
       return { open: closing, done: `a move that was cut off was undone: the site works with ${closing.name}` };
     }
   }
-  return { open: null, done: null };
+
+  // Both are closed, and none of them waits for the other: this server is new, or its disk is from before the site moved to
+  // it. All that it has came from the old one then. Unless they know the same move, the site can also work on another server.
+  await own.stayClosed();
+  const sameMove = first.turn !== null && first.turn === second.turn;
+  await old.open(sameMove).catch((error: unknown) => {
+    if (sameMove || !(error instanceof pg.DatabaseError)) throw error;
+    throw new Error(`Both databases are closed, and another server may be at work: ${old.name} was brought up to date less than 15 minutes ago. If that does not happen again, the site goes on with it then`, { cause: error });
+  });
+  return { open: old, done: `both were closed, and the site did not work with ${own.name}: it goes on with ${old.name}` };
 }

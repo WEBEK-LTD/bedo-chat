@@ -13,6 +13,7 @@ const report = (more: Partial<KeeperReport> = {}): KeeperReport => ({
   files: 816,
   fileBytes: 68_312_866,
   freeBytes: 200 * 1024 ** 3,
+  found: null,
   at: '2026-12-24T14:05:13.000Z',
   ...more,
 });
@@ -36,8 +37,15 @@ describe('bedo-live status (D-76)', () => {
     expect(say({ report: report({ open: null, problem: 'Both databases are closed.' }), state: 'closed' })).toEqual(['NOT WELL: Both databases are closed.']);
     expect(say({ report: report({ at: '2026-12-24T13:00:00.000Z' }) }).at(-1)).toBe('NOT WELL: nothing was looked at since 2026-12-24 13:00:00 UTC. See: systemctl status bedo-live-keep.timer');
     expect(say({ report: report({ freeBytes: 3.21 * 1024 ** 3 }) }).at(-1)).toBe("NOT WELL: only 3.2 GB are free on the disk with this server's database. When it is full, the database stops.");
+    // The clock was ahead, and somebody has put it right.
+    expect(say({ report: report({ asOf: '2026-12-24T15:00:00.000Z' }) })[1]).toMatch(/^NOT WELL: The old database has everything up to 2026-12-24 15:00:00 UTC/);
     // Before the move this server's database gets what is new only about once an hour: that is nothing to worry about.
     expect(say({ report: report({ open: 'old', asOf: '2026-12-24T13:00:00.000Z' }), state: 'closed' }).join()).not.toContain('NOT WELL');
+  });
+
+  it('says what was put right without anybody', () => {
+    const what = 'both were open, and this server’s database was closed';
+    expect(say({ report: report({ open: 'old', found: { at: '2026-12-24T13:59:00.000Z', what } }), state: 'closed' }).at(-1)).toBe(`Something was wrong, and was put right at 2026-12-24 13:59:00 UTC: ${what}.`);
   });
 
   it('knows a move that goes on, and a server that has just started', () => {

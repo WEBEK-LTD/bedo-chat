@@ -205,9 +205,10 @@ async function sameCounters(from: pg.ClientBase, to: pg.ClientBase): Promise<voi
 
 /**
  * Gives `to` everything that `from` has. Both are connections of the server's user that nothing else uses meanwhile, and
- * `to` has to be closed; `from` may be the database that the site works with.
+ * `to` has to be closed; `from` may be the database that the site works with. `numbered`: what `to` has came from `from`
+ * too, and unless `from` still knows of it, nothing is written (bedo_move.numbers).
  */
-export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase): Promise<Equality> {
+export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase, numbered = false): Promise<Equality> {
   type Sum = { name: string; amount: number; sum: string | null };
   // Both questions travel in one message, so the second one costs no time of its own.
   const look = async (client: pg.ClientBase) => {
@@ -220,7 +221,7 @@ export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase): Promise
   try {
     await Promise.all([from.query(MOVE_SESSION), to.query(MOVE_SESSION)]);
     await Promise.all([from.query('begin transaction isolation level repeatable read, read only'), to.query('begin transaction isolation level read committed, read write')]);
-    await to.query('select bedo_move.begin_writing()');
+    const { last } = (await to.query<{ last: string | null }>('select bedo_move.begin_writing() as last')).rows[0]!;
     // The snapshot is taken with this query, after its time.
     const { at } = (await from.query<{ at: Date }>('select statement_timestamp() as at')).rows[0]!;
     await sameStructure(from, to);
@@ -236,9 +237,10 @@ export async function makeEqual(from: pg.ClientBase, to: pg.ClientBase): Promise
       [JSON.stringify(different)],
     );
     if (wrong.length > 0) throw new Error(`Not the same after it was written: ${wrong.map(({ name }) => name).join(', ')}`);
-    await to.query('select bedo_move.equal_as_of($1)', [at]);
+    await from.query('commit'); // it only read
+    const number = numbered ? (await from.query<{ number: string }>('select bedo_move.next_number($1) as number', [last])).rows[0]!.number : null;
+    await to.query('select bedo_move.equal_as_of($1, $2)', [at, number]);
     await to.query('commit');
-    await from.query('commit').catch(() => undefined); // it only read
     return {
       tables: wanted.tables.length,
       rows: wanted.tables.reduce((sum, { amount }) => sum + amount, 0),

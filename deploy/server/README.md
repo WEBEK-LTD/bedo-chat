@@ -142,7 +142,7 @@ userdel bedo-trial
 The site moves later, with a command, on a day that you choose.
 
 **Before it:** the site has this version (it has to know of a server); this server has a complete copy and is connected with
-the Admin Dashboard; `docs/owner-sql/site-move-functions.sql` was run once in the old database (it only adds functions).
+the Admin Dashboard; `docs/owner-sql/site-move-functions.sql` was run once in the old database (it only adds functions and a small table for them).
 
 In WHM → Terminal, as root, with the commit that the site has in place of `COMMIT`:
 
@@ -184,13 +184,20 @@ itself. If anything is not right, the site goes on with the database that it cam
 not to the window: closing the window stops nothing. A move that is cut off all the same (the power, the network, one of the
 databases) is brought to its end or undone by the next look, a minute later.
 
+**Nothing newer is written over.** What this server's database gives to the old one has a number, which both keep. If this
+server comes back with its disk of an earlier day, because a backup of the whole server was put back, it does not know that
+number any more. Then the site goes on with the old database, which has what came after that day. The same happens when
+somebody opened the old one by hand while this server was gone. What was only here is written into a file first
+(`kept/kept-….dump` beside the live database), `bedo-live status` says what was found, and the site can move here again.
+
 **After it** the old database at Supabase goes on as a reserve and gets what is new every minute. The dashboard's **Site
 monitoring** shows up to when it has everything and how much space is left on this server; the Super Admins get a WhatsApp
 when it is an hour behind, or when less than 5 GB are free. Photos, files and the signals of new messages stay at Supabase.
 
 **If this server is ever lost for good**, the site goes on with the old database after one line in Supabase's SQL editor. It
 is at the top of `docs/owner-sql/site-move-functions.sql`. What was written since the reserve got its last update, normally
-less than a minute, is lost then, so nothing does this by itself.
+less than a minute, is lost then, so nothing does this by itself. A new server is set up like the first one; until the site
+moves there, it goes on with the old database.
 
 **New versions.** Every minute the server looks at the branch `main`. A new version is made here, tried beside the one that
 works, and takes over without a gap; one that cannot be made or does not start is left out, and `bedo-live status` says why.

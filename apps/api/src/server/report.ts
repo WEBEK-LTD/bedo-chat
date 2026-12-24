@@ -20,11 +20,15 @@ export interface KeeperReport {
   fileBytes: number | null;
   /** Free space on the disk with this server's database. */
   freeBytes: number | null;
+  /** What was wrong between the two databases last, and was put right without anybody. */
+  found: { at: string; what: string } | null;
   at: string;
 }
 
 /** After so long the other database is late. After a long look it rests longer, and before the move it is looked at about once an hour. */
 export const LATE_MS = { server: 15 * 60_000, old: 90 * 60_000 } as const;
+/** Also when the clock was put right meanwhile, and that time is still to come. */
+export const isLate = (asOf: string, open: keyof typeof LATE_MS, now: Date): boolean => Math.abs(now.getTime() - Date.parse(asOf)) > LATE_MS[open];
 /** A database stops when its disk is full. With less than this there is still time to make room. */
 export const LOW_SPACE_BYTES = 5 * 1024 ** 3;
 

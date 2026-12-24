@@ -43,7 +43,7 @@ export interface ApiRequestOptions {
    * or that did not reach it at all. null: nobody there takes it. If the move was given up, this API opens its database
    * again then, and answers itself. Without this such a request is answered with "temporarily unavailable".
    */
-  moved?: (request: Request) => Promise<Response | null>;
+  moved?: (request: Request, why: 'closed' | 'unreachable') => Promise<Response | null>;
 }
 
 export interface ApiHandler {
@@ -219,7 +219,7 @@ async function answer(getRuntime: () => Promise<ApiRuntime>, request: Request, o
     if ((answered.database === 'closed' || answered.database === 'unreachable') && options.moved) {
       // Nothing of it was done here, and what it left for later would only fail. (One that had done a part when the
       // database was closed is not done a second time: the other API answers "busy" as long as the site moves.)
-      response = await options.moved(new Request(request.url, { method, headers: request.headers, body: payload && new Uint8Array(payload) }));
+      response = await options.moved(new Request(request.url, { method, headers: request.headers, body: payload && new Uint8Array(payload) }), answered.database);
       if (!response && answered.database === 'closed' && (await api.database.openIfAbandoned())) answered = await answerHere();
     }
     if (!response) {

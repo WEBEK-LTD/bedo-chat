@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { SiteDatabase } from '@bedo/db';
+import { SiteDatabase, type SiteDatabaseOptions } from '@bedo/db';
 import type pg from 'pg';
 import { Keeper, siteSaysIn } from './keeper.js';
 import { askSite } from './site.js';
@@ -27,7 +27,7 @@ const passwordIn = (file: string): string => {
   return line.slice(line.lastIndexOf(':') + 1).trim();
 };
 
-function database(name: string, address: string, { pass, ca, refused }: { pass?: string; ca?: string; refused?: string } = {}): SiteDatabase {
+function database(name: string, address: string, { pass, ca, ...options }: { pass?: string; ca?: string } & SiteDatabaseOptions): SiteDatabase {
   const config: pg.ClientConfig = { connectionString: address };
   if (pass) {
     // The address itself has none, and it would count for more than what is given beside it.
@@ -36,7 +36,7 @@ function database(name: string, address: string, { pass, ca, refused }: { pass?:
     config.connectionString = url.toString();
   }
   if (ca) config.ssl = { ca: readFileSync(ca, 'utf8'), rejectUnauthorized: true };
-  return new SiteDatabase(name, config, refused);
+  return new SiteDatabase(name, config, options);
 }
 
 const say = (line: string) => void process.stdout.write(`${line}\n`);
@@ -50,7 +50,7 @@ async function main(): Promise<void> {
   const ask = (question: string) => askSite(site, process.env.BEDO_SITE_ADDRESS, { path: question });
   // The copies (bedo-copy) sign in there with the same key, and wait after a refusal too: the file is theirs.
   const old = database('the old database', wanted('BEDO_OLD'), { pass: process.env.BEDO_OLD_PASS, ca: process.env.BEDO_OLD_CA, refused: process.env.BEDO_REFUSED });
-  const own = database("this server's database", ownAddress);
+  const own = database("this server's database", ownAddress, { onServer: true });
 
   const keeper = new Keeper({
     old,

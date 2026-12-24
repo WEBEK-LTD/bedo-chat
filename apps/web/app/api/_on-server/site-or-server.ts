@@ -59,12 +59,13 @@ async function whoAnswers(request: Request, way: { origin: string; secret: strin
     Response.json({ ...answer, milliseconds: Date.now() - began }, { headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
   let closed = false;
   const own = await handleApiRequest(question('/api/health/ready'), {
-    moved: () => {
-      closed = true;
+    moved: (_question, why) => {
+      closed = why === 'closed';
       return Promise.resolve(new Response(null, { status: 503 }));
     },
   });
   await own.body?.cancel();
+  // away: it was not reached. Then nobody knows here whether it is open, and the server does not go on because of it.
   const site = closed ? 'closed' : own.status === 200 ? 'open' : 'away';
   if (site === 'open' && new URL(request.url).searchParams.get('unless') === 'open') return say({ site, server: null });
   const { state: server, response, why, updates } = await passOn(question('/api/health/live'), undefined, { ...way, address });

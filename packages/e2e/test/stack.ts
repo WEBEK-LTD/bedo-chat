@@ -690,7 +690,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     state,
     async close(where) {
       const { url } = places[where];
-      await query(url, 'select bedo_move.close(600)');
+      await query(url, 'select bedo_move.close(600, gen_random_uuid())');
       const { rows } = await query<{ left: number }>(url, 'select bedo_move.end_sessions() as left');
       if (rows[0]!.left > 0) throw new Error(`the site still has ${rows[0]!.left} connections`);
     },

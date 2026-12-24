@@ -73,11 +73,11 @@ async function settled(pair: SitePair): Promise<Side> {
 }
 
 /** From the moment that the other database has everything until the site works with it. */
-const LAST_STEPS = 14;
+const LAST_STEPS = 18;
 
 /**
- * Moves the site there and back, each time cut off one statement later than the last time, until one is not cut off.
- * How many statements a move has depends on what is new. So the last steps are done again, in both directions.
+ * Moves the site there and back, each time cut off one statement later than the last time in that direction, until one is
+ * not cut off. How many statements a move has depends on what is new. So its last steps are done again.
  */
 async function cutEverywhere(after: boolean): Promise<void> {
   const pair = await createSitePair();
@@ -86,33 +86,39 @@ async function cutEverywhere(after: boolean): Promise<void> {
     let at: Side = 'old';
     let stayed = 0;
     let moved = 0;
-    const cutAt = new Set<string>();
-    for (let n = 1, whole = 0; whole < 3; n += 1) {
+    const cutAt = { old: new Set<string>(), own: new Set<string>() };
+    // The first way back is not cut off. That tells how many steps it has, and the last ones are looked at.
+    const next = { old: 1, own: Infinity };
+    const whole = { old: 0, own: 0 };
+    for (let n = 1; whole.old < 2 || whole.own < 2; n += 1) {
       // Something new each time, so that there is something to carry over.
       const { owner } = pair[at];
       await owner.query("update app.users set bio = $1 where phone < '+61400000004'", [`${after} ${n}`]);
       await owner.query("insert into app.site_checks (kind, ok) values ('heartbeat', true)");
       const before = await contentOf(pair[at]);
-      const cut = new Cut(n, after);
-      const both = cut.databases(pair);
       const from: Side = at;
+      const cut = new Cut(next[from], after);
+      const both = cut.databases(pair);
       await transfer(both[from], both[from === 'old' ? 'own' : 'old'], { compare: pair.compare }).catch(() => undefined);
       await Promise.all([both.old.disconnect(), both.own.disconnect()]);
       at = await settled(pair);
-      expect(await contentOf(pair[at]), `cut off at ${n}: ${cut.statements.at(-1)}`).toBe(before);
+      expect(await contentOf(pair[at]), `from ${from}, cut off at ${next[from]}: ${cut.statements.at(-1)}`).toBe(before);
       if (at === from) stayed += 1;
       else moved += 1;
-      if (cut.statements.length >= n) {
-        cutAt.add(/bedo_move\.(\w+)/.exec(cut.statements[n - 1]!)?.[1] ?? 'other');
+      if (cut.statements.length >= next[from]) {
+        cutAt[from].add(/bedo_move\.(\w+)/.exec(cut.statements[next[from] - 1]!)?.[1] ?? 'other');
+        next[from] += 1;
         continue;
       }
-      whole += 1;
-      n = cut.statements.length - LAST_STEPS;
+      whole[from] += 1;
+      next[from] = cut.statements.length - LAST_STEPS;
     }
     // Most of the moments are before the other database had everything. At the last ones it did, and the move came to its end.
     expect(stayed).toBeGreaterThan(20);
     expect(moved).toBeGreaterThan(4);
-    for (const step of ['close', 'end_sessions', 'sums', 'add', 'equal_as_of', 'structure', 'ready', 'confirm', 'open']) expect([...cutAt]).toContain(step);
+    const last = ['equal_as_of', 'structure', 'give', 'ready', 'confirm', 'go_on'];
+    expect([...cutAt.old]).toEqual(expect.arrayContaining(['expect', 'close', 'end_sessions', 'sums', 'add', ...last]));
+    expect([...cutAt.own]).toEqual(expect.arrayContaining(['next_number', ...last]));
   } finally {
     await pair.drop();
   }

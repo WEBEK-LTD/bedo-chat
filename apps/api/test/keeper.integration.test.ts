@@ -5,7 +5,7 @@ import path from 'node:path';
 import { runMigrations, SiteDatabase } from '@bedo/db';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { contentOf, createSitePair, fill, type SitePair } from '../../../packages/db/test/site-pair.js';
+import { contentOf, createSitePair, fill, imageOf, type SitePair } from '../../../packages/db/test/site-pair.js';
 import { Keeper, type KeeperOptions, siteSaysIn, type SiteSays } from '../src/server/keeper.js';
 import { type KeeperReport, reportIn } from '../src/server/report.js';
 import { stateIn } from '../src/server/state.js';
@@ -95,7 +95,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     oldAddress.hostname = '127.0.0.1';
     oldAddress.port = String(line.port);
     const old = new SiteDatabase('the old database', { connectionString: oldAddress.toString() });
-    const own = new SiteDatabase("this server's database", { connectionString: pair.own.copyUrl });
+    const own = new SiteDatabase("this server's database", { connectionString: pair.own.copyUrl }, { onServer: true });
     const made = new Keeper({
       old,
       own,
@@ -204,7 +204,11 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
   it('looks at everything that a move needs, and closes nothing', async () => {
     await write('while it looks');
     await keeper({ restMs: 60_000 }).check();
-    expect(said).toEqual(['The site finds this server, 30 times out of 30', "Both databases are made in the same way, and this server's database has everything"]);
+    expect(said).toEqual([
+      'The site finds this server, 30 times out of 30',
+      'the old database can be closed, written into and opened again: that was tried, and taken back',
+      "Both databases are made in the same way, and this server's database has everything",
+    ]);
     await same();
     await pair.own.owner.query('create index one_more on app.users (created_at)');
     try {
@@ -212,6 +216,13 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
       await expect(keeper().move()).rejects.toThrow(/^NOT moved: The two databases are not made in the same way: .* The site goes on as before\.$/);
     } finally {
       await pair.own.owner.query('drop index app.one_more');
+    }
+    // What nobody may do there would show only in the middle of the move.
+    await pair.old.owner.query('alter function bedo_move.begin_writing() rename to not_allowed');
+    try {
+      await expect(keeper().move()).rejects.toThrow(/^NOT moved: the old database does not let this server do what a move needs: function bedo_move\.begin_writing\(\) does not exist\. The site goes on as before\.$/);
+    } finally {
+      await pair.old.owner.query('alter function bedo_move.not_allowed() rename to begin_writing');
     }
     expect((await pair.old.owner.query('select state, turn from bedo_move.state()')).rows[0]).toEqual({ state: 'open', turn: null });
     expect(programSays()).toBe('closed');
@@ -222,7 +233,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     wrong.password = 'another';
     const refused = path.join(folder, 'refused');
     const run = async (url: URL) => {
-      const old = new SiteDatabase('the old database', { connectionString: url.toString() }, refused);
+      const old = new SiteDatabase('the old database', { connectionString: url.toString() }, { refused });
       await keeper({ old }).keep().finally(() => old.disconnect());
     };
     await expect(run(wrong)).rejects.toThrow('password authentication failed');
@@ -269,7 +280,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
 
   it('undoes the move when the two are not the same in the end', async () => {
     // Somebody changes the one on the server in the last moment.
-    const own = new SiteDatabase("this server's database", { connectionString: pair.own.copyUrl });
+    const own = new SiteDatabase("this server's database", { connectionString: pair.own.copyUrl }, { onServer: true });
     const describeIt = own.describe.bind(own);
     let looks = 0;
     own.describe = async (compare) => {
@@ -306,6 +317,7 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     expect(said).toEqual([
       '1/5 Looking at both databases, and at the way from the site to this server',
       'The site finds this server, 30 times out of 30',
+      'the old database can be closed, written into and opened again: that was tried, and taken back',
       "Both databases are made in the same way, and this server's database has everything",
       "2/5 Bringing this server's database up to date, while the site goes on",
       expect.stringMatching(/^\d+ rows, \d+ of them were new or changed$/),
@@ -446,10 +458,10 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     });
 
     it('brings a move to its end when only the last answer was lost', async () => {
-      const own = new SiteDatabase("this server's database", { connectionString: pair.own.copyUrl });
-      const open = own.open.bind(own);
-      own.open = async () => {
-        await open();
+      const own = new SiteDatabase("this server's database", { connectionString: pair.own.copyUrl }, { onServer: true });
+      const goOn = own.goOn.bind(own);
+      own.goOn = async (turn) => {
+        await goOn(turn);
         throw new Error('no answer');
       };
       await keeper({ own }).move();
@@ -457,16 +469,200 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
       expect(said).toContain('no answer');
       expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([false, true, 'open']);
     });
+
+    it('goes on with the server at once when the line is cut in the middle of the way back', async () => {
+      const cutAt = (words: string) => keeper({ say: (text) => (said.push(text.trim()), text.includes(words) && line.cut()) });
+      await write('before the way back');
+      await expect(cutAt('is closed for the site').back()).rejects.toThrow(/^NOT moved: .* The site goes on with this server's database, as before\.$/);
+      expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([false, true, 'open']);
+      expect(asked).not.toHaveBeenCalled();
+      await write('after it');
+      line.works = true;
+      await keeper().keep();
+      expect(await has('old', 'after it')).toBe(true);
+      await same();
+
+      // The same when this server was restarted in that moment, and nobody can be asked.
+      await pair.own.owner.query('select bedo_move.close(60, gen_random_uuid())');
+      rmSync(path.join(folder, 'state'));
+      rmSync(path.join(folder, 'report.json'));
+      line.cut();
+      site.silent = true;
+      await expect(keeper().keep()).rejects.toThrow();
+      expect(asked).toHaveBeenCalled();
+      expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([false, true, 'open']);
+      line.works = true;
+      await keeper().keep();
+      await same();
+    });
+
+    it('waits for the old one when that may have heard already that it is ready', async () => {
+      const run = async (heard: boolean) => {
+        const old = new SiteDatabase('the old database', { connectionString: Object.assign(new URL(pair.old.copyUrl), { hostname: '127.0.0.1', port: String(line.port) }).toString() });
+        const ready = old.ready.bind(old);
+        old.ready = async (turn, seconds) => {
+          if (heard) await ready(turn, seconds);
+          line.cut();
+          throw new Error('no answer');
+        };
+        await expect(keeper({ old }).back()).rejects.toThrow('NOT moved: no answer. The two databases cannot both be asked now; this is tried again by itself.');
+        await old.disconnect();
+        expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([false, false, 'closed']);
+        line.works = true;
+        await keeper().keep();
+        await same();
+      };
+      await run(false);
+      expect(said).toContain("Found: a move that was cut off was undone: the site works with this server's database");
+      expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([false, true, 'open']);
+      await run(true);
+      expect(said).toContain('Found: a move that was cut off came to its end: the site works with the old database');
+      expect(report()).toMatchObject({ open: 'old', found: { what: 'a move that was cut off came to its end: the site works with the old database', at: expect.any(String) } });
+      expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
+      await keeper().move();
+      expect(report()).toMatchObject({ open: 'server', found: { what: expect.stringContaining('came to its end') } });
+    });
+
+    it('asks the site also without a restart when the old one could have been opened by hand meanwhile, and does not stop because nobody answers', async () => {
+      await write('before the long night');
+      await keeper().keep();
+      const long = { asOf: new Date(Date.now() - 15 * 60_000).toISOString() };
+      const states = new Set<string>();
+      const watched = { askSite: () => (states.add(programSays()), askSite()) };
+      for (const nobodyKnows of [{ silent: true }, { databaseAway: true }]) {
+        Object.assign(site, { databaseAway: false, silent: false }, nobodyKnows);
+        writeReport(long);
+        line.cut();
+        const began = Date.now();
+        await expect(keeper(watched).keep()).rejects.toThrow('Connection terminated');
+        expect(Date.now() - began).toBeGreaterThan(400);
+        expect([...states, programSays()]).toEqual(['open', 'open']);
+        expect(said).toEqual([]);
+      }
+      Object.assign(site, { databaseAway: false, silent: false });
+      writeReport(long);
+      asked.mockClear();
+      await expect(keeper(watched).keep()).rejects.toThrow('Connection terminated');
+      expect(asked).toHaveBeenCalledTimes(1);
+      expect(programSays()).toBe('open');
+
+      await write('written here in the night');
+      await pair.old.owner.query('select bedo_move.open(true)');
+      writeReport(long);
+      await expect(keeper(watched).keep()).rejects.toThrow('The site works with the old database, which does not answer here');
+      expect(programSays()).toBe('closed');
+      line.works = true;
+      const saveOwn = vi.fn(async () => '/somewhere/night.dump');
+      await keeper({ saveOwn }).keep();
+      expect(saveOwn).toHaveBeenCalledTimes(1);
+      await same();
+      await keeper().move();
+    });
   });
 
-  it('goes back with everything', async () => {
+  describe('when the one on the server is not the only one with something of its own', () => {
+    /** The old one goes on, and what was on the server is in a file before anything of it is replaced. */
+    async function wentOnWithTheOldOne(text: string): Promise<void> {
+      const states: string[] = [];
+      const saveOwn = vi.fn(async () => {
+        states.push(programSays());
+        expect([await has('own', text), await has('old', text)]).toEqual([true, false]);
+        return '/somewhere/kept.dump';
+      });
+      await keeper({ saveOwn, say: (line) => (said.push(line.trim()), states.push(programSays())) }).keep();
+      expect(saveOwn).toHaveBeenCalledTimes(1);
+      expect(new Set(states)).toEqual(new Set(['closed']));
+      expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
+      expect(existsSync(diverged())).toBe(false);
+      await same();
+      await keeper().move();
+    }
+
+    it('keeps it when somebody opened the old one by hand in the middle of the way back', async () => {
+      await keeper().keep();
+      await write('the last word before the way back');
+      await pair.own.owner.query('select bedo_move.close(60, gen_random_uuid())');
+      await pair.old.owner.query('select bedo_move.open(true)');
+      await wentOnWithTheOldOne('the last word before the way back');
+      expect(said).toContain('Found: a move that was cut off is over: the site works with the old database');
+    });
+
+    it('closes nothing and replaces nothing as long as it cannot write that down, and nobody writes on the server meanwhile', async () => {
+      await write('only here');
+      await pair.old.owner.query('select bedo_move.open(true)');
+      const noPlace = path.join(folder, 'no such folder', 'diverged');
+      await expect(keeper({ diverged: noPlace }).keep()).rejects.toThrow(`This server cannot write ${noPlace}: ENOENT`);
+      expect(report()).toMatchObject({ problem: expect.stringContaining(`This server cannot write ${noPlace}`) });
+      expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, true, 'closed']);
+      await wentOnWithTheOldOne('only here');
+      expect(said).toContain("Found: both were open, and this server's database was closed");
+    });
+
+    /** The company that runs the server puts it back to how it was before this was written: also what is in /run is gone. */
+    async function putBack(text: string): Promise<void> {
+      const asItWas = await imageOf(pair.own);
+      await write(text);
+      await keeper().keep();
+      expect(await has('old', text)).toBe(true);
+      await asItWas();
+      expect(await has('own', text)).toBe(false);
+      rmSync(path.join(folder, 'state'));
+      rmSync(path.join(folder, 'report.json'));
+      said = [];
+    }
+
+    it('goes on with the old one when the server was put back to an earlier day', async () => {
+      await putBack('what the server has forgotten');
+      await write('before anybody looked');
+      await wentOnWithTheOldOne('before anybody looked');
+      expect(said[0]).toBe("Found: this server's database came back as it was at an earlier time, and the old database has what came after that: the site works with the old database");
+      expect(await has('own', 'what the server has forgotten')).toBe(true);
+    });
+
+    it('does not write over the old one then, also when that did not answer at first', async () => {
+      await putBack('forgotten as well');
+      const old = new SiteDatabase('the old database', { connectionString: pair.old.copyUrl });
+      old.stand = () => Promise.reject(new Error('no answer'));
+      const problem = 'The other database has something that this one never had, so it stays as it is';
+      await expect(keeper({ old }).keep()).rejects.toThrow(problem);
+      await old.disconnect();
+      expect(await has('old', 'forgotten as well')).toBe(true);
+      expect(report()).toMatchObject({ open: 'server', problem: `the old database could not be brought up to date: ${problem}` });
+      await write('while the old one did not answer');
+      said = [];
+      await wentOnWithTheOldOne('while the old one did not answer');
+      expect(await has('own', 'forgotten as well')).toBe(true);
+    });
+  });
+
+  it('looks again when the clock was put right meanwhile', async () => {
+    await write('with the clock ahead');
+    writeReport({ asOf: new Date(Date.now() + 3_600_000).toISOString() });
+    await keeper({ restTimes: 20 }).keep();
+    expect(await has('old', 'with the clock ahead')).toBe(true);
+    await keeper({ restTimes: 100_000 }).keep();
+  });
+
+  it('goes back with everything, also when the site does not reach the server any more', async () => {
     await write('the last on the server');
+    site.serverAway = true;
     await keeper().back();
+    expect(said).toContain('It answers, with the old database');
     expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
     expect(await has('old', 'the last on the server')).toBe(true);
     await same();
     expect(report()).toMatchObject({ open: 'old', problem: null });
     await write('and here it goes on');
+  });
+
+  it('stays on the server when only the old database cannot be reached from the site any more', async () => {
+    const askWithout = async () => {
+      const says = await askSite();
+      return says && (says.site === 'closed' ? { ...says, site: 'away' as const } : says);
+    };
+    await keeper({ askSite: askWithout }).move();
+    expect(said).toContain("It answers, with this server's database");
+    await keeper().back();
   });
 
   it('goes back by itself, with what was written meanwhile, when the site does not answer through the server', async () => {
@@ -495,15 +691,18 @@ describe.runIf(enabled)('the keeper of the two databases (D-76)', () => {
     expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
   }, 60_000);
 
-  it('does nothing when neither database says that it has the newest data', async () => {
-    await pair.old.owner.query('select bedo_move.close(60)');
-    await pair.old.owner.query('select bedo_move.stay_closed()');
-    await write('nobody can').catch(() => undefined);
-    await expect(keeper().keep()).rejects.toThrow('Both databases are closed, and neither of them says that it has the newest data');
-    expect(programSays()).toBe('closed');
-    expect(report()).toMatchObject({ open: null, problem: expect.stringContaining('Both databases are closed') });
-    await pair.old.owner.query('select bedo_move.open(true)');
+  it('goes on with the old one when both are closed and no move is at work, unless another server has the site', async () => {
+    const upToDate = (ago: string) => pair.old.owner.query("select bedo_move.note(jsonb_build_object('state', 'closed', 'as_of', now() - $1::interval))", [ago]);
+    await pair.old.owner.query('select bedo_move.close(60, gen_random_uuid())');
+    await upToDate('1 minute');
+    const problem = 'Both databases are closed, and another server may be at work: the old database was brought up to date less than 15 minutes ago. If that does not happen again, the site goes on with it then';
+    await expect(keeper().keep()).rejects.toThrow(problem);
+    expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([false, false, 'closed']);
+    expect(report()).toMatchObject({ problem });
+    await upToDate('16 minutes');
     await keeper().keep();
+    expect(said).toContain("Found: both were closed, and the site did not work with this server's database: it goes on with the old database");
+    expect([await isOpen('old'), await isOpen('own'), programSays()]).toEqual([true, false, 'closed']);
     expect(report()).toMatchObject({ open: 'old', problem: null });
   });
 

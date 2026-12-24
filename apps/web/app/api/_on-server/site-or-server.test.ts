@@ -6,10 +6,12 @@ import { HANDED_BACK_HEADER, SERVER_PATH } from '../../../front.mjs';
 let siteOpen = true;
 /** Nobody confirmed the move in time. */
 let abandoned = false;
+/** What it found: the database said that it is closed, or it was not reached. */
+let found: 'closed' | 'unreachable' = 'closed';
 const site = vi.fn(async (request: Request, options: ApiRequestOptions = {}) => {
   const body = await request.text();
   if (siteOpen) return new Response(`the site ${body}`);
-  const there = await options.moved?.(new Request(request.url, { method: request.method, headers: request.headers, body: body || undefined }));
+  const there = await options.moved?.(new Request(request.url, { method: request.method, headers: request.headers, body: body || undefined }), found);
   if (there) return there;
   siteOpen = there === null && abandoned;
   return siteOpen ? new Response(`the site, opened again ${body}`) : new Response('closed', { status: 503 });
@@ -40,6 +42,7 @@ describe('the site or the server (D-76)', () => {
     ({ answerHereOrThere } = await import('./site-or-server'));
     siteOpen = true;
     abandoned = false;
+    found = 'closed';
     server = 'closed';
   });
 
@@ -145,6 +148,9 @@ describe('the site or the server (D-76)', () => {
     [server, updates] = ['open', { running: 'a', main: 'b' }];
     expect(await who()).toEqual({ site: 'closed', server: 'open', milliseconds: expect.any(Number), updates });
     updates = undefined;
+    // Not reached is not closed: somebody can have opened it by hand, and the server asks because of that (keeper.ts).
+    found = 'unreachable';
+    expect(await who()).toEqual({ site: 'away', server: 'open', milliseconds: expect.any(Number) });
     site.mockResolvedValueOnce(new Response('no database', { status: 503 }));
     expect(await (await answerHereOrThere(new Request(`https://bedochat.test${SERVER_PATH}`), { after })).json()).toMatchObject({ site: 'away' });
     // The next one is asked as if nothing had been.

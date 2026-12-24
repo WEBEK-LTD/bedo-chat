@@ -5,7 +5,7 @@ import { sql } from 'kysely';
 import { DatabaseService } from '../database/database.service.js';
 import { WaabekSender } from '../delivery/waabek.client.js';
 import { WaabekKeyProvider } from '../delivery/waabek-key.provider.js';
-import { LATE_MS, LOW_SPACE_BYTES, ownServer } from '../server/report.js';
+import { isLate, LOW_SPACE_BYTES, ownServer } from '../server/report.js';
 import { EphemeralStore } from '../state/ephemeral.store.js';
 import { CHAT_MEDIA_BUCKET, MediaStorage } from '../storage/media-storage.js';
 
@@ -176,7 +176,8 @@ export class MonitoringService {
     const report = ownServer()?.report;
     if (report?.open !== 'server') return;
     const since = report.asOf ?? report.since;
-    const late = since !== null && now.getTime() - Date.parse(since) > MONITORING_RULES.reserveLateMinutes * 60_000;
+    // Also when the clock was put right meanwhile, and that time is still to come.
+    const late = since !== null && Math.abs(now.getTime() - Date.parse(since)) > MONITORING_RULES.reserveLateMinutes * 60_000;
     await this.tellOnce('reserve', late, {
       wrong: `Bedo Family: the reserve database has got nothing new since ${since ? clock(new Date(since)) : ''} (Cairo time). The website works. "bedo-live status" on the server says why.`,
       right: 'Bedo Family: the reserve database has everything again.',
@@ -290,7 +291,7 @@ export class MonitoringService {
     const { asOf = null, since = null, problem = null, freeBytes = null } = here.report ?? {};
     const from = asOf ?? since;
     return {
-      reserve: { asOf, late: from !== null && now.getTime() - Date.parse(from) > LATE_MS.server, problem },
+      reserve: { asOf, late: from !== null && isLate(from, 'server', now), problem },
       space: { freeBytes, low: freeBytes !== null && freeBytes < LOW_SPACE_BYTES },
     };
   }

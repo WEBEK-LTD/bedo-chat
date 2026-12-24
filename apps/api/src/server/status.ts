@@ -1,5 +1,5 @@
 import type { ServerState } from './program.js';
-import { type KeeperReport, LATE_MS, LOW_SPACE_BYTES } from './report.js';
+import { isLate, type KeeperReport, LOW_SPACE_BYTES } from './report.js';
 
 /** What `bedo-live update` wrote down, in a file beside the program. The numbers are commits of the project. */
 export interface UpdatesReport {
@@ -48,11 +48,12 @@ export function statusLines({ report, state, updates, now }: { report: KeeperRep
     lines.push(report.open === 'server' ? 'The site works on this server.' : 'The site works with the old database. This server is ready beside it.');
     const other = report.open === 'server' ? 'The old database' : "This server's database";
     if (report.asOf) {
-      const late = now.getTime() - Date.parse(report.asOf) > LATE_MS[report.open];
+      const late = isLate(report.asOf, report.open, now);
       lines.push(`${late ? 'NOT WELL: ' : ''}${other} has everything up to ${at(report.asOf)}, ${ago(report.asOf)}${report.rows === null ? '' : ` (${report.rows.toLocaleString('en-US')} rows)`}.`);
     }
     if (report.problem) lines.push(`NOT WELL since ${at(report.since ?? report.at)}: ${report.problem}`);
   }
+  if (report?.found) lines.push(`Something was wrong, and was put right at ${at(report.found.at)}: ${report.found.what}.`);
   if (report && now.getTime() - Date.parse(report.at) > SILENT_MS) lines.push(`NOT WELL: nothing was looked at since ${at(report.at)}. See: systemctl status bedo-live-keep.timer`);
 
   if (report?.freeBytes != null && report.freeBytes < LOW_SPACE_BYTES) {

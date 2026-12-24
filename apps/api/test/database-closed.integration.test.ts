@@ -22,7 +22,9 @@ describe.runIf(enabled)('a database that is closed because the site moves (D-76)
   let cookie: string;
   let chat: string;
 
-  const moved = vi.fn(async (request: Request): Promise<Response | null> => new Response(JSON.stringify({ by: 'the server', method: request.method, url: request.url, body: await request.text() }), { status: 201 }));
+  const moved = vi.fn(
+    async (request: Request, _why: 'closed' | 'unreachable'): Promise<Response | null> => new Response(JSON.stringify({ by: 'the server', method: request.method, url: request.url, body: await request.text() }), { status: 201 }),
+  );
 
   async function call(method: string, path: string, { body, signedIn = true, passOn = false }: { body?: unknown; signedIn?: boolean; passOn?: boolean } = {}) {
     const after: Array<Promise<void>> = [];
@@ -104,7 +106,8 @@ describe.runIf(enabled)('a database that is closed because the site moves (D-76)
       const answer = await call(method, path, { body, passOn: true });
       expect(moved, path).toHaveBeenCalledTimes(1);
       expect(answer, path).toMatchObject({ status: 201, body: { by: 'the server', method, url: `${SITE}/api${path}`, body: body === undefined ? '' : JSON.stringify(body) } });
-      const passed = moved.mock.calls[0]![0].headers;
+      const [{ headers: passed }, why] = moved.mock.calls[0]!;
+      expect(why).toBe('closed');
       expect([passed.get('authorization'), passed.get('cookie'), passed.get(CLIENT_IP_HEADER), passed.get(CSRF_HEADER)]).toEqual([`Bearer ${token}`, cookie, '198.51.100.7', CSRF_HEADER_VALUE]);
     }
     expect(await rows()).toBe(before);
@@ -164,6 +167,7 @@ describe.runIf(enabled)('a database that is closed because the site moves (D-76)
       expect(await taken.json()).toMatchObject({ by: 'the server', url: `${SITE}/api/v1/me` });
       expect(await refused.json()).toMatchObject({ error: { code: 'SERVICE_UNAVAILABLE', retryAfterSeconds: 3 } });
       expect(moved).toHaveBeenCalledTimes(1);
+      expect(moved.mock.calls[0]![1]).toBe('unreachable');
     } finally {
       await lost.close();
     }
@@ -174,7 +178,7 @@ describe.runIf(enabled)('a database that is closed because the site moves (D-76)
     const owner = (sql: string) => query<{ state: string }>(ctx.ownerUrl, sql);
     const state = async () => (await owner('select state from bedo_move.state()')).rows[0]!.state;
     const close = async () => {
-      await owner('select bedo_move.close(30)');
+      await owner('select bedo_move.close(30, gen_random_uuid())');
       await owner('select bedo_move.end_sessions()');
     };
     const timeIsOver = () => owner(`select bedo_move.note(obj_description('bedo_move'::regnamespace)::jsonb || '{"until":"2026-01-01T00:00:00Z"}')`);
@@ -218,7 +222,7 @@ describe.runIf(enabled)('a database that is closed because the site moves (D-76)
     });
 
     it('does not open a database that is not the newest one any more', async () => {
-      await owner('select bedo_move.close(30)');
+      await owner('select bedo_move.close(30, gen_random_uuid())');
       await owner(`select bedo_move.confirm((select turn from bedo_move.state()))`);
       await owner('select bedo_move.end_sessions()');
       await busy();

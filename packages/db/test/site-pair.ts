@@ -69,7 +69,7 @@ export async function createSitePair(updates: { old?: string; own?: string } = {
       url.password = 'x';
       return url.toString();
     };
-    return { temp, owner, apiUrl: urlFor(api), copyUrl: urlFor(copy), site: (name = what) => new SiteDatabase(name, { connectionString: urlFor(copy) }) };
+    return { temp, owner, apiUrl: urlFor(api), copyUrl: urlFor(copy), site: (name = what) => new SiteDatabase(name, { connectionString: urlFor(copy) }, { onServer: what === 'own' }) };
   };
 
   const [old, own] = [await side('old', true), await side('own', false)];
@@ -90,6 +90,29 @@ export async function createSitePair(updates: { old?: string; own?: string } = {
       for (const folder of folders.splice(0)) await rm(folder, { recursive: true });
     },
   };
+}
+
+/**
+ * A copy of everything on this side's disk as it is now, as a hosting company makes one of a whole server. What it gives
+ * back puts it in the place of what is there then.
+ */
+export async function imageOf(side: SideOfPair): Promise<() => Promise<void>> {
+  const name = new URL(side.temp.url).pathname.slice(1);
+  const alone = async (...statements: string[]) => {
+    await side.owner.end();
+    const admin = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await admin.connect();
+    try {
+      await admin.query('select pg_terminate_backend(pid, 5000) from pg_stat_activity where datname = $1', [name]);
+      for (const statement of statements) await admin.query(statement);
+    } finally {
+      await admin.end();
+    }
+    side.owner = new pg.Client({ connectionString: side.temp.url });
+    await side.owner.connect();
+  };
+  await alone(`create database ${name}_image template ${name}`);
+  return () => alone(`drop database ${name}`, `alter database ${name}_image rename to ${name}`);
 }
 
 /** People, chats and messages of three months, records of the site itself, and a table with a value of every type. */
