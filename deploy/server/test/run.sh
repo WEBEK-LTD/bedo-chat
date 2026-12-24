@@ -564,7 +564,7 @@ END
   check 'the answer no: the firewall is left alone' says 'Left as it is' answering no
   after=$(script <<< 'cat /etc/csf/csf.conf /etc/csf/csf.pignore | sha256sum; systemctl show postgresql -p MainPID; psql --version; ls /etc/ld.so.conf.d /etc/alternatives | sha256sum; rpm -qa | sort | grep -i postgres')
   check 'the firewall and the other PostgreSQL are as they were' is "$after" "$before"
-  check 'the answer yes: the old database can be reached' says 'certificate fine' answering $'\u2068yes\u2069' # pasted
+  check 'the answer yes: the old database can be reached' says 'certificate fine' answering $'\342\201\250yes\342\201\251' # pasted, with marks that nobody sees
   check 'only the port for going out was added' is "$(on diff /etc/csf/csf.conf.before-bedo-db /etc/csf/csf.conf || true)" $'4c4\n< TCP_OUT = "20,21,22,25,53,80,443,2086:2096"\n---\n> TCP_OUT = "20,21,22,25,53,80,443,2086:2096,5432"'
   check 'and the name for the watcher' is "$(on diff /etc/csf/csf.pignore.before-bedo-db /etc/csf/csf.pignore || true)" $'1a2\n> user:bedo-db'
   check 'it does not ask again' is "$([[ $(answering yes) == *'Type yes'* ]] && echo asks || echo quiet)" quiet

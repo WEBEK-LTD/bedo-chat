@@ -1,17 +1,18 @@
-"""type.py <answer> <command...>: runs a command in a terminal and types the answer when it asks for one."""
+"""type.py <answer> <command...>: runs a command in a terminal and types the answer when it asks for one. When it asks
+again, the answer was not understood: then it gets a no, so that a test fails instead of waiting for ever."""
 import os
 import pty
 import sys
 
-typed = False
+asked = 0
 
 
 def read(terminal):
-    global typed
+    global asked
     data = os.read(terminal, 4096)
-    if not typed and b'Type yes or no: ' in data:
-        typed = True
-        os.write(terminal, sys.argv[1].encode() + b'\n')
+    for _ in range(data.count(b'Type yes or no: ')):
+        asked += 1
+        os.write(terminal, (os.fsencode(sys.argv[1]) if asked == 1 else b'no') + b'\n')
     return data
 
 
