@@ -99,22 +99,26 @@ describe.runIf(enabled)('Phase 14.3 starter sticker packs', () => {
     await faces.getByRole('button', { name: /Show all \d+ stickers/ }).click();
     expect(await faces.getByRole('listitem').count()).toBe(manifest.packs[0]!.stickers.length);
 
-    // D-66: six packs of previews load a few pictures at a time, never all at once.
-    const isPreview = (url: string) => /\/v1\/admin\/stickers\/[^/]+\/image$/.test(new URL(url).pathname);
-    let inFlight = 0;
-    let mostAtOnce = 0;
-    let previews = 0;
-    admin.on('request', (request) => {
-      if (!isPreview(request.url())) return;
-      previews += 1;
-      inFlight += 1;
-      mostAtOnce = Math.max(mostAtOnce, inFlight);
+    // D-66: six packs of previews load a few pictures at a time, never all at once. They are counted in the page itself:
+    // the browser's tools hear later than the page that a request is over, and never of one that a reload cut off.
+    await admin.addInitScript(() => {
+      const previews = { all: 0, now: 0, most: 0 };
+      Object.assign(window, { previews });
+      const { fetch } = window;
+      window.fetch = async (...what) => {
+        if (!/\/v1\/admin\/stickers\/[^/]+\/image$/.test(new Request(...what).url)) return fetch(...what);
+        previews.all += 1;
+        previews.now += 1;
+        previews.most = Math.max(previews.most, previews.now);
+        try {
+          const response = await fetch(...what);
+          return new Response(await response.arrayBuffer(), response);
+        } finally {
+          previews.now -= 1;
+        }
+      };
     });
-    const settled = (request: { url: () => string }) => {
-      if (isPreview(request.url())) inFlight -= 1;
-    };
-    admin.on('requestfinished', settled);
-    admin.on('requestfailed', settled);
+    const previews = () => admin.evaluate(() => (window as unknown as { previews: Record<'all' | 'most', number> }).previews);
 
     // Again: nothing is added twice.
     await admin.reload();
@@ -125,16 +129,15 @@ describe.runIf(enabled)('Phase 14.3 starter sticker packs', () => {
       .first()
       .waitFor({ timeout: 30_000 });
     // Only stickers near the screen load; scrolling through every pack loads the rest, still a few at a time.
-    const onScreen = previews;
+    const { all: onScreen } = await previews();
     expect(onScreen).toBeLessThan(manifest.packs.length * 12);
     for (const pack of manifest.packs) {
       const article = admin.getByRole('article', { name: `Pack ${pack.name}` });
       await article.getByRole('listitem').last().scrollIntoViewIfNeeded();
       await article.getByRole('img').first().waitFor({ timeout: 30_000 });
     }
-    await expect.poll(() => previews, { timeout: 30_000 }).toBeGreaterThan(onScreen);
-    expect(mostAtOnce).toBeGreaterThan(0);
-    expect(mostAtOnce).toBeLessThanOrEqual(3);
+    await expect.poll(async () => (await previews()).all, { timeout: 30_000 }).toBeGreaterThan(onScreen);
+    expect((await previews()).most).toBe(3);
     await admin.getByRole('button', { name: 'Add starter stickers' }).click();
     await admin.getByText('All starter stickers are in.').waitFor({ timeout: 60_000 });
     expect((await query<{ n: number }>(stack.ownerUrl, 'select count(*)::int as n from app.stickers')).rows[0]!.n).toBe(TOTAL);
