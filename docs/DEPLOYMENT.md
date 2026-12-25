@@ -460,3 +460,19 @@ existing is changed); the installer's line on the server, which ends with `READY
 `bedo-live back` if the site should go back. Pages, address and apps stay as they are. What each step does, asks for and
 touches, and what to do if the server is ever lost:
 [the README](../deploy/server/README.md#the-site-itself-on-this-server).
+
+**Where the move stands (25 December 2026): ready, and put off by the owner.** `site-move-functions.sql` has not been run on
+the live database, and the line of `live/install.sh` has not been run on the server, which has the copies (every night) and
+the trial. The site needs neither: without them it works with its own database, as before. Publishing the version, the SQL
+file, the installer and the move each wait for a word of the owner's.
+
+What was tried for it, all in a closed test place: the browser suite three ways (the site alone, passing on to the server,
+Netlify's edge first); the server's programs on clean AlmaLinux 8, 9 and 10 and on a server as the owner's is today; moves
+and ways back while people write, also cut off by kills, by a loss of power and of the network; the move's functions on
+Supabase's own PostgreSQL image; a line as long as the one to Sydney (nobody could write for 7 seconds); this version
+published over the one before it while people had the app open. Two things only the real services can show: the way through
+Cloudflare, which the installer checks before it says `READY`, and that Netlify keeps `/` and `/login` at its edge.
+
+When it is taken up again later: CI does not run the browser suite or the server's tests, so run both again with what `main`
+has by then ([the README](../deploy/server/README.md#tests)), and look whether the versions in `deploy/server/api/program.sh`
+are still the right ones.
