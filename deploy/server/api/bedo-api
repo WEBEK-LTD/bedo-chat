@@ -193,7 +193,11 @@ Ctrl-C ends it. So does closing this window. Codes:
 END
   runuser -u bedo-trial -- tail --pid=$$ -n +1 -F "$DATA/own/codes.log" 2> /dev/null 7>&- &
   FOLLOW=$!
-  while systemctl is-active --quiet bedo-trial-front.service && systemctl is-active --quiet bedo-trial-link.service; do sleep 1; done
+  while systemctl is-active --quiet bedo-trial-front.service && systemctl is-active --quiet bedo-trial-link.service; do
+    # The signal of a window that closes never comes when what opened the window ignores it. So this looks as well.
+    [ -t 0 ] || exit 129
+    sleep 1
+  done
   echo 'The link is gone.'
 }
 

@@ -36,11 +36,11 @@ is() { [ "$1" = "$2" ] || { printf 'wanted: %s\ngot: %s\n' "$2" "$1"; return 1; 
 nap() { read -r -t "$1" <> <(:) || true; }
 
 on() { docker exec "$SERVER" "$@"; }
-until_true() { # until_true <tenths of a second> <command...>
+until_true() { # until_true <tenths of a second> <command...>. When it never is, the command says what it finds instead
   local tenths=$1
   shift
   for _ in $(seq 1 "$tenths"); do "$@" > /dev/null 2>&1 && return; nap 0.1; done
-  return 1
+  "$@"
 }
 script() { docker exec -i "$SERVER" bash -s -- "$@"; }
 old() { docker exec -i "$OLD" psql -U postgres -X -qAt -v ON_ERROR_STOP=1 -d "$OLD_DATABASE" "$@"; }
@@ -587,7 +587,7 @@ END
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=care.site.example.test' -addext 'subjectAltName=DNS:care.site.example.test' -keyout /root/web.key -out /root/web.crt 2> /dev/null
 systemd-run --quiet --unit=other-website sh -c 'openssl s_server -accept 443 -cert /root/web.crt -key /root/web.key > /root/website.log 2>&1'
 END
-  until_true 50 script <<< 'ss -Hltn | grep -q :443'
+  until_true 50 on sh -c 'ss -Hltn | grep -q :443'
   check 'the site is found behind a website with its name on this server' says 'CONNECTED' connect_it
   check 'a copy with photos and files is complete' says '275 photos and files' on bedo-copy now
   check 'the dashboard hears of both copies' until_true 100 told complete 2
@@ -760,6 +760,13 @@ part_trial() { # the whole site on this server, on a copy: installed, checked, o
   until_true 600 the_link closed
   on pkill -KILL -f window.py
   check 'the window is closed: nothing of the trial is left' until_true 600 no_trial_left
+
+  window deaf sh -c 'trap "" HUP; exec bedo-api trial'
+  until_true 1800 says 'Type yes or no: ' shown deaf
+  types deaf 'yes\n'
+  until_true 600 the_link deaf
+  on pkill -KILL -f window.py
+  check 'closed, and nothing says so to the trial: it sees that itself' until_true 600 no_trial_left
 
   window killed bedo-api trial
   until_true 1800 says 'Type yes or no: ' shown killed
