@@ -225,8 +225,8 @@ which two entries are left at Cloudflare.
 
 ## Remove it again
 
-This deletes the copies on this server too. The database at Supabase is not touched. The site itself has to be away from
-here first (`bedo-live back`, then `bedo-live remove`).
+This deletes the copies on this server too, and what `bedo-live remove` brought to them (`kept`). The database at Supabase
+is not touched. The site itself has to be away from here first (`bedo-live back`, then `bedo-live remove`).
 
 ```bash remove
 if [ -e /opt/bedo-live ]; then echo 'The site itself is on this server. First: bedo-live remove'; else

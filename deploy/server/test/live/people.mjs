@@ -21,6 +21,11 @@ const { site: keys } = JSON.parse(readFileSync(path.join(folder, 'keys.json'), '
 /** [{ user, session, chat }] */
 const people = JSON.parse(readFileSync(path.join(folder, 'people.json'), 'utf8'));
 const tokens = new TokenService(keys);
+/** What the app gets when the token before it is about to end. */
+async function signIn(person) {
+  const { token, expiresIn } = await tokens.issue({ userId: person.user, sessionId: person.session });
+  Object.assign(person, { token, until: Date.now() + expiresIn * 500 });
+}
 const stopped = () => existsSync(path.join(folder, `${name}.stop`));
 
 const taken = [];
@@ -83,10 +88,11 @@ async function read(person) {
 }
 
 await Promise.all(people.map(async (person, index) => {
-  Object.assign(person, { number: index + 1, address: `10.9.${index >> 8}.${index & 255}`, token: (await tokens.issue({ userId: person.user, sessionId: person.session })).token, seq: 0 });
+  Object.assign(person, { number: index + 1, address: `10.9.${index >> 8}.${index & 255}`, until: 0, seq: 0 });
   await sleep((index * 2_600) / people.length);
   for (let number = 1; !stopped(); number += 1) {
     const next = Date.now() + 2_600; // the site takes thirty a minute from everyone
+    if (Date.now() > person.until) await signIn(person);
     await write(person, number);
     await read(person);
     while (Date.now() < next && !stopped()) await sleep(100);
